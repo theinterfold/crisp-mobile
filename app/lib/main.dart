@@ -68,6 +68,10 @@ class _BenchPageState extends State<BenchPage> {
         sink.add(chunk);
       }
       await sink.close();
+      if (await partial.length() != bytes) {
+        await partial.delete();
+        throw const HttpException('SRS download incomplete; run again');
+      }
       await partial.rename(file.path);
     } finally {
       client.close();

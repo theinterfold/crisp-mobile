@@ -64,8 +64,12 @@ echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n crisp3
 $ANDROID_HOME/emulator/emulator -avd crisp34 &
 ```
 
+The default emulator RAM (about 2 GB) is sufficient for insecure-64 only. For secure-8192, set
+`hw.ramSize=8192` in `~/.android/avd/crisp34.avd/config.ini` before you start the emulator.
+
 Then use the `adb install` and `scripts/android-bench.sh` commands above.
 On this Mac (4 emulated cores), the app proved the insecure-64 poll ballot in 3.2 s (warm run).
+secure-8192 has not run on any Android device or emulator yet.
 
 ## iPhone
 
