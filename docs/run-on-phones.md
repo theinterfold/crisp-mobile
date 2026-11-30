@@ -53,6 +53,20 @@ scripts/android-bench.sh governance # secure-8192 only
 The script prints the phone model, RAM, the time and the peak memory of each circuit. If a
 circuit stops with `Killed` or `signal 9`, the phone did not have sufficient memory.
 
+### No phone: arm64 emulator
+
+Use the emulator to check a build. Its times and memory are not phone results.
+
+```sh
+$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "emulator" "system-images;android-34;google_apis;arm64-v8a"
+echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n crisp34 \
+  -k "system-images;android-34;google_apis;arm64-v8a" -d pixel_7
+$ANDROID_HOME/emulator/emulator -avd crisp34 &
+```
+
+Then use the `adb install` and `scripts/android-bench.sh` commands above.
+On this Mac (4 emulated cores), the app proved the insecure-64 poll ballot in 3.2 s (warm run).
+
 ## iPhone
 
 ### Prepare the Mac (one time)
