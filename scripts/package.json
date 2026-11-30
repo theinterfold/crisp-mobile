@@ -1,0 +1,7 @@
+{
+  "name": "crisp-mobile-scripts",
+  "private": true,
+  "type": "module",
+  "scripts": { "export-circuits": "node export-circuits.mjs ../circuits" },
+  "dependencies": { "@crisp-e3/sdk": "0.29.0" }
+}

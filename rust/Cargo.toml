@@ -1,0 +1,44 @@
+[package]
+name = "crisp_core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Native CRISP ballot core: BFV encryption inputs, witness generation and Barretenberg proving."
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+# The Flutter app calls `api::*` through flutter_rust_bridge (codegen: app/flutter_rust_bridge.yaml).
+flutter_rust_bridge = "=2.13.0"
+# Prover: noir_rs over Barretenberg 6.0.0 (the bb.js version @crisp-e3/sdk 0.29.0 proves with).
+noir_rs = { git = "https://github.com/madztheo/noir_rs.git", rev = "239f121563b8f2307ade5f890913105711596147", features = ["barretenberg"] }
+barretenberg-rs = { version = "=6.0.0", default-features = false, features = ["ffi"] }
+# Same Noir rev as noir_rs, so the acvm `FieldElement` types unify.
+noirc_abi = { git = "https://github.com/noir-lang/noir.git", rev = "v1.0.0", features = ["bn254"] }
+# BFV encryption and circuit-input generation (CRISP main at @crisp-e3/sdk 0.29.0).
+zk-inputs = { git = "https://github.com/theinterfold/CRISP", rev = "24e2a25" }
+
+anyhow = "1"
+ark-bn254 = "0.5"
+ark-ff = "0.5"
+hex = "0.4"
+libc = "0.2"
+k256 = { version = "0.13", features = ["ecdsa", "arithmetic"] }
+light-poseidon = "0.4"
+num-bigint = "0.5"
+num-traits = "0.2"
+rand = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha3 = "0.10"
+
+[dev-dependencies]
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(frb_expand)'] }

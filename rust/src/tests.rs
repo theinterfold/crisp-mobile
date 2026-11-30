@@ -1,0 +1,456 @@
+//! Tests of the native core against what `@crisp-e3/sdk` 0.29.0 produces.
+//!
+//! The expected Merkle and signature values were computed by running the SDK (`generateMerkleProof`,
+//! poseidon-lite, viem's `sign` / `recoverPublicKey`) and are hard-coded here.
+//!
+//! Proving tests need the 2^21-point SRS: set `CRISP_SRS` to a `g1.dat` file, otherwise the local
+//! benchmark checkout's file is used when present, otherwise the points are downloaded.
+
+use std::io::Read;
+use std::sync::{LazyLock, Once};
+
+use k256::ecdsa::SigningKey;
+use noir_rs::acir::native_types::WitnessStack;
+use noir_rs::FieldElement;
+use noirc_abi::input_parser::Format;
+use num_bigint::BigUint;
+use serde_json::Value;
+
+use crate::api::crisp::*;
+use crate::circuits::{self, CircuitKey};
+use crate::{census, prepare, signing, witness};
+
+const ECDSA_PRIVATE_KEY: &str = "0x04da7c413e00d26569910a463c51ab514dca3bc5168c5ceb174b361cd33f9ecc";
+const LOCAL_SRS: &str = "/Users/ctrlc03/Documents/zk/crisp-mobile-bench/fixtures/srs-g1.dat";
+
+fn init() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let path = std::env::var("CRISP_SRS")
+            .ok()
+            .or_else(|| std::path::Path::new(LOCAL_SRS).exists().then(|| LOCAL_SRS.to_string()));
+        assert_eq!(init_srs(path).unwrap(), (1 << 21) + 1);
+    });
+}
+
+fn voter() -> SigningKey {
+    SigningKey::from_slice(&hex::decode(&ECDSA_PRIVATE_KEY[2..]).unwrap()).unwrap()
+}
+
+fn committee_key() -> &'static BfvKeyPair {
+    static KEYS: LazyLock<BfvKeyPair> = LazyLock::new(|| generate_bfv_keys(Preset::Insecure64).unwrap());
+    &KEYS
+}
+
+/// The digest of the SDK tests: `keccak256(ctCommitment || e3Id)` with `e3Id = (1 << 200) + 7`.
+fn digest_of(ct_commitment: &str) -> String {
+    let e3_id = ((BigUint::from(1u8) << 200usize) + BigUint::from(7u8)).to_bytes_be();
+    let mut data = hex::decode(&ct_commitment[2..]).unwrap();
+    data.resize(32 + 32 - e3_id.len(), 0);
+    data.extend(e3_id);
+
+    format!("0x{}", hex::encode(signing::keccak256(&data)))
+}
+
+const CENSUS_ADDRESSES: [&str; 5] = [
+    "0x145B2260E2DAa2965F933A76f5ff5aE3be5A7e5a",
+    "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+    "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+    "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+    "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
+];
+const CENSUS_BALANCES: [u64; 5] = [10, 25, 7, 100, 3];
+/// `poseidon2([address.toLowerCase(), balance])` of poseidon-lite for the five voters above.
+const CENSUS_LEAVES: [&str; 5] = [
+    "12054266620915781378546674186776436202562346254642940732814792784035263739822",
+    "20839379435061445102468264853520742784696334175772565340725187989848849796751",
+    "6558593639703762626755557679007805955891593213599722628669774986404797131144",
+    "15081434178815755610091811306740922558139748698721768371988245714043212214348",
+    "21288279242984332728350608629264226855428049252187782919007869438157334812443",
+];
+const CENSUS_ROOT: &str = "14360131682819713974298405237611962927467577963630507992080485397100614536271";
+
+fn census_leaves() -> Vec<String> {
+    CENSUS_LEAVES.iter().map(|l| l.to_string()).collect()
+}
+
+#[test]
+fn leaf_hash_matches_poseidon_lite() {
+    for (i, expected) in CENSUS_LEAVES.iter().enumerate() {
+        let leaf = census::hash_leaf(CENSUS_ADDRESSES[i], &BigUint::from(CENSUS_BALANCES[i])).unwrap();
+        assert_eq!(leaf.to_string(), *expected, "leaf {i}");
+    }
+}
+
+/// `(index, expected length, expected path bits, expected unpadded siblings)` from `generateMerkleProof`.
+#[allow(clippy::type_complexity)]
+fn expected_proofs() -> Vec<(usize, usize, Vec<bool>, Vec<&'static str>)> {
+    vec![
+        (
+            0,
+            3,
+            vec![false, false, false],
+            vec![
+                "20839379435061445102468264853520742784696334175772565340725187989848849796751",
+                "2793922507678029498476534710272858151449266090467118631030835070808262799430",
+                "21288279242984332728350608629264226855428049252187782919007869438157334812443",
+            ],
+        ),
+        (
+            3,
+            3,
+            vec![true, true, false],
+            vec![
+                "6558593639703762626755557679007805955891593213599722628669774986404797131144",
+                "7415015702064521151857649971868655177547990702981974832438656856651354830192",
+                "21288279242984332728350608629264226855428049252187782919007869438157334812443",
+            ],
+        ),
+        // The last leaf of an odd-sized level moves up without a sibling, so its path is shorter.
+        (
+            4,
+            1,
+            vec![true],
+            vec!["5342762360739682919222077257006769090252844918384743042533293294248696235626"],
+        ),
+    ]
+}
+
+#[test]
+fn merkle_proof_matches_the_sdk() {
+    for (index, length, bits, siblings) in expected_proofs() {
+        let proof = census::generate_merkle_proof(
+            &BigUint::from(CENSUS_BALANCES[index]),
+            CENSUS_ADDRESSES[index],
+            &census_leaves(),
+        )
+        .unwrap();
+
+        assert_eq!(proof.root.to_string(), CENSUS_ROOT, "root of leaf {index}");
+        assert_eq!(proof.length, length, "length of leaf {index}");
+        assert_eq!(proof.indices.len(), census::MERKLE_TREE_MAX_DEPTH);
+        assert_eq!(proof.siblings.len(), census::MERKLE_TREE_MAX_DEPTH);
+
+        let mut expected_bits = bits.clone();
+        expected_bits.resize(census::MERKLE_TREE_MAX_DEPTH, false);
+        assert_eq!(proof.indices, expected_bits, "indices of leaf {index}");
+
+        let mut expected_siblings: Vec<String> = siblings.iter().map(|s| s.to_string()).collect();
+        expected_siblings.resize(census::MERKLE_TREE_MAX_DEPTH, "0".to_string());
+        let got: Vec<String> = proof.siblings.iter().map(|s| s.to_string()).collect();
+        assert_eq!(got, expected_siblings, "siblings of leaf {index}");
+    }
+}
+
+#[test]
+fn merkle_proof_accepts_every_leaf_encoding_and_rejects_strangers() {
+    let hex_leaves: Vec<String> = CENSUS_LEAVES
+        .iter()
+        .map(|l| format!("0x{}", census::parse_big(l).unwrap().to_str_radix(16)))
+        .collect();
+    let bare: Vec<String> = CENSUS_LEAVES
+        .iter()
+        .map(|l| format!("{:0>64}", census::parse_big(l).unwrap().to_str_radix(16)))
+        .collect();
+    for leaves in [hex_leaves, bare] {
+        let proof = census::generate_merkle_proof(&BigUint::from(100u8), CENSUS_ADDRESSES[3], &leaves).unwrap();
+        assert_eq!(proof.root.to_string(), CENSUS_ROOT);
+    }
+
+    // The slot address is lowercased before hashing, so its case does not matter.
+    let proof =
+        census::generate_merkle_proof(&BigUint::from(100u8), &CENSUS_ADDRESSES[3].to_lowercase(), &census_leaves()).unwrap();
+    assert_eq!(proof.length, 3);
+
+    let err = census::generate_merkle_proof(&BigUint::from(101u8), CENSUS_ADDRESSES[3], &census_leaves()).unwrap_err();
+    assert_eq!(err.to_string(), "Leaf not found in the tree");
+}
+
+#[test]
+fn single_leaf_tree_has_an_empty_proof() {
+    let leaf = census::hash_leaf(CENSUS_ADDRESSES[0], &BigUint::from(10u8)).unwrap();
+    let proof = census::generate_merkle_proof(&BigUint::from(10u8), CENSUS_ADDRESSES[0], &[leaf.to_string()]).unwrap();
+    assert_eq!(proof.length, 0);
+    assert_eq!(proof.root, leaf);
+}
+
+// What viem's `sign({ hash: digest, privateKey, to: 'hex' })` and `recoverPublicKey` return for
+// the ECDSA test key and the digest of ctCommitment 123456789 with e3Id (1 << 200) + 7.
+const SIGN_CT_COMMITMENT: &str = "0x00000000000000000000000000000000000000000000000000000000075bcd15";
+const SIGN_DIGEST: &str = "0xe586b011b0b792f6c33f9a6cbe53a6b4f688019f06cbc4854afdf43108d91522";
+const SIGN_SIGNATURE: &str = "0x65ddc900cfa97e5fb6fe7d11fc402048e9f9acbf687f2d13551b589ec9f27e785d7584af413ea6238b60d94082f54c412eed1ad3a6c332b1d0ae36e42e00b7391b";
+const SIGN_PUBLIC_KEY: &str = "0x04803f440eb94e8a18831bb33268d20363b8c6e632fe425de5a9b16e6caa2d6bf67d8572b3029dbc17a0021271fee5faf58f1367104b96df09d923892984acf77e";
+
+#[test]
+fn sign_ballot_matches_viem() {
+    assert_eq!(digest_of(SIGN_CT_COMMITMENT), SIGN_DIGEST);
+
+    let signature = sign_ballot(voter().to_bytes().to_vec(), SIGN_DIGEST.to_string()).unwrap();
+    assert_eq!(signature, SIGN_SIGNATURE);
+}
+
+#[test]
+fn attach_signature_matches_the_sdk() {
+    let attached = attach_signature(r#"{"kept":"1"}"#.into(), SIGN_DIGEST.into(), SIGN_SIGNATURE.into()).unwrap();
+    let inputs: Value = serde_json::from_str(&attached).unwrap();
+    let bytes = |name: &str| -> Vec<u8> {
+        inputs[name]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().parse::<u8>().unwrap())
+            .collect()
+    };
+    let public_key = hex::decode(&SIGN_PUBLIC_KEY[2..]).unwrap();
+    let signature = hex::decode(&SIGN_SIGNATURE[2..]).unwrap();
+
+    assert_eq!(inputs["kept"], "1");
+    assert_eq!(inputs["digest_hi"], format!("0x{}", &SIGN_DIGEST[2..34]));
+    assert_eq!(inputs["digest_lo"], format!("0x{}", &SIGN_DIGEST[34..66]));
+    assert_eq!(bytes("public_key_x"), public_key[1..33]);
+    assert_eq!(bytes("public_key_y"), public_key[33..65]);
+    // r || s, without v.
+    assert_eq!(bytes("signature"), signature[..64]);
+}
+
+#[test]
+fn signing_rejects_malformed_input() {
+    assert!(sign_ballot(vec![0; 32], SIGN_DIGEST.into()).is_err());
+    assert!(sign_ballot(voter().to_bytes().to_vec(), "0x1234".into()).is_err());
+    assert!(attach_signature("{}".into(), SIGN_DIGEST.into(), "0x00".into()).is_err());
+    assert!(attach_signature("[]".into(), SIGN_DIGEST.into(), SIGN_SIGNATURE.into()).is_err());
+}
+
+fn request(census: Census) -> BallotRequest {
+    let address = signing::address_of(&voter());
+    // The voter's leaf among a few others.
+    let leaves = (0..4)
+        .map(|i| census::hash_leaf(CENSUS_ADDRESSES[i], &BigUint::from(CENSUS_BALANCES[i])).unwrap().to_string())
+        .chain([census::hash_leaf(&address, &BigUint::from(100u8)).unwrap().to_string()])
+        .collect();
+
+    BallotRequest {
+        preset: Preset::Insecure64,
+        census,
+        public_key: committee_key().public_key.clone(),
+        slot_address: address.to_uppercase().replacen("0X", "0x", 1),
+        vote: vec![10, 0],
+        is_mask_vote: false,
+        num_options: 2,
+        previous_ciphertext: None,
+        previous_index: None,
+        balance: (census == Census::Merkle).then(|| "100".to_string()),
+        merkle_leaves: if census == Census::Merkle { leaves } else { vec![] },
+        voting_power: (census == Census::Onchain).then(|| "100".to_string()),
+    }
+}
+
+/// Prepare, sign over the SDK-test digest and attach.
+fn signed(req: BallotRequest, signature: Option<String>) -> (PreparedBallot, String) {
+    let prepared = prepare_ballot(req).unwrap();
+    let digest = digest_of(&prepared.ct_commitment);
+    let signature = signature.unwrap_or_else(|| sign_ballot(voter().to_bytes().to_vec(), digest.clone()).unwrap());
+    let inputs = attach_signature(prepared.inputs_json.clone(), digest, signature).unwrap();
+
+    (prepared, inputs)
+}
+
+#[test]
+fn prepare_ballot_builds_the_sdk_inputs() {
+    let prepared = prepare_ballot(request(Census::Merkle)).unwrap();
+    let inputs: Value = serde_json::from_str(&prepared.inputs_json).unwrap();
+
+    assert_eq!(inputs["slot_address"], signing::address_of(&voter()));
+    assert_eq!(inputs["is_first_vote"], true);
+    assert_eq!(inputs["is_mask_vote"], false);
+    assert_eq!(inputs["num_options"], "2");
+    assert_eq!(inputs["balance"], "100");
+    assert_eq!(inputs["merkle_proof_indices"].as_array().unwrap().len(), census::MERKLE_TREE_MAX_DEPTH);
+    assert_eq!(inputs["merkle_proof_siblings"].as_array().unwrap().len(), census::MERKLE_TREE_MAX_DEPTH);
+    assert!(inputs["merkle_root"].is_string() && inputs["merkle_proof_length"].is_string());
+    assert!(inputs.get("voting_power").is_none());
+    assert_eq!(prepared.parent_index_plus_one, 0);
+
+    // The commitment the circuit will return is the commitment of the published ciphertext.
+    let commitment = prepare::generator(Preset::Insecure64)
+        .unwrap()
+        .compute_ciphertext_commitment(&prepared.encrypted_vote)
+        .unwrap();
+    assert_eq!(prepared.ct_commitment, format!("0x{}", hex::encode(commitment)));
+
+    let onchain = prepare_ballot(request(Census::Onchain)).unwrap();
+    let inputs: Value = serde_json::from_str(&onchain.inputs_json).unwrap();
+    assert_eq!(inputs["voting_power"], "100");
+    assert!(inputs.get("merkle_root").is_none() && inputs.get("balance").is_none());
+}
+
+#[test]
+fn prepare_ballot_validates_the_vote() {
+    let reject = |edit: &dyn Fn(&mut BallotRequest)| {
+        let mut req = request(Census::Onchain);
+        edit(&mut req);
+        prepare_ballot(req).unwrap_err().to_string()
+    };
+
+    assert!(reject(&|r| r.vote = vec![1]).contains("at least two choices"));
+    assert!(reject(&|r| r.vote = vec![1; 11]).contains("MAX_VOTE_OPTIONS"));
+    assert!(reject(&|r| r.vote = vec![u64::MAX, 0]).contains("plaintext modulus"));
+    assert!(reject(&|r| r.vote = vec![1, 1]).contains("only one choice"));
+    assert!(reject(&|r| r.vote = vec![101, 0]).contains("exceeds balance"));
+    assert!(reject(&|r| r.vote = vec![60, 30, 20]).contains("exceed balance"));
+    assert!(reject(&|r| r.voting_power = None).contains("voting_power"));
+    assert!(reject(&|r| r.previous_ciphertext = Some(vec![])).contains("previousIndex"));
+    assert!(reject(&|r| r.public_key = vec![1, 2, 3]).contains("public key"));
+}
+
+/// The golden witnesses are what the SDK's Noir 1.0.0-rc.3 produced for a real ballot. Recover the
+/// inputs from each (the first `field_count` witnesses are the ABI-encoded inputs), run them through
+/// the native path (JSON -> ABI encoding -> ACVM) and require the same witness stack.
+fn assert_matches_golden(key: CircuitKey, golden_gz: &[u8]) {
+    let circuit = circuits::load(key).unwrap();
+    let golden = WitnessStack::<FieldElement>::deserialize(golden_gz).unwrap();
+    let main = golden.peek().unwrap().witness.clone();
+    let (input_map, _) = circuit.abi.decode(&main).unwrap();
+    let json = Format::Json.serialize(&input_map, &circuit.abi).unwrap();
+
+    let native = witness::solve(&circuit, &json).unwrap();
+    assert!(native == golden, "{} witness stack differs from the SDK's", key.label());
+
+    // Barretenberg takes the raw (decompressed) serialization.
+    let mut raw = Vec::new();
+    flate2::read::GzDecoder::new(golden_gz).read_to_end(&mut raw).unwrap();
+    let serialized = witness::generate(&circuit, &json, false).unwrap().serialized;
+    assert_eq!(serialized.first(), raw.first(), "{} witness format marker", key.label());
+}
+
+#[test]
+fn native_witnesses_equal_the_sdk_witnesses() {
+    assert_matches_golden(
+        CircuitKey::encryption(Preset::Insecure64),
+        include_bytes!("../testdata/insecure-64-merkle/encryption.witness.gz"),
+    );
+    assert_matches_golden(
+        CircuitKey::ballot(Preset::Insecure64, Census::Merkle),
+        include_bytes!("../testdata/insecure-64-merkle/ballot.witness.gz"),
+    );
+    assert_matches_golden(CircuitKey::fold(Census::Merkle), include_bytes!("../testdata/insecure-64-merkle/fold.witness.gz"));
+}
+
+fn assert_base_verifies(preset: Preset, census: Census, proofs: &BaseProofs) {
+    assert!(verify_base_proofs(preset, census, proofs.clone()).unwrap());
+
+    // 115 verification key fields and a 32-byte hash, as bb.js reports them.
+    for proof in [&proofs.encryption, &proofs.ballot] {
+        assert_eq!(proof.vk_fields.len(), 115);
+        assert_eq!(proof.vk_hash.len(), 66);
+        assert_eq!(proof.proof.len(), proof.proof_fields.len() * 32);
+    }
+
+    // A tampered public input must not verify.
+    let mut tampered = proofs.clone();
+    tampered.ballot.public_inputs[0] = tampered.encryption.public_inputs[0].clone();
+    if tampered.ballot.public_inputs[0] != proofs.ballot.public_inputs[0] {
+        assert!(!matches!(verify_base_proofs(preset, census, tampered), Ok(true)));
+    }
+}
+
+#[test]
+fn prove_base_insecure_merkle_verifies() {
+    init();
+    let (_, inputs) = signed(request(Census::Merkle), None);
+    let proofs = prove_base(Preset::Insecure64, Census::Merkle, inputs).unwrap();
+
+    assert_base_verifies(Preset::Insecure64, Census::Merkle, &proofs);
+    assert_eq!(proofs.timings.prove_fold_ms, 0);
+}
+
+#[test]
+fn prove_base_insecure_onchain_verifies() {
+    init();
+    let (_, inputs) = signed(request(Census::Onchain), None);
+    let proofs = prove_base(Preset::Insecure64, Census::Onchain, inputs).unwrap();
+
+    assert_base_verifies(Preset::Insecure64, Census::Onchain, &proofs);
+}
+
+#[test]
+fn revote_and_mask_over_an_occupied_slot_prove() {
+    init();
+    let (first, _) = signed(request(Census::Onchain), None);
+
+    // A re-vote replaces the slot; it names the slot head as its parent.
+    let mut revote = request(Census::Onchain);
+    revote.vote = vec![0, 20];
+    revote.previous_ciphertext = Some(first.encrypted_vote.clone());
+    revote.previous_index = Some(3);
+    let (prepared, inputs) = signed(revote, None);
+    assert_eq!(prepared.parent_index_plus_one, 4);
+    let inputs_json: Value = serde_json::from_str(&inputs).unwrap();
+    assert_eq!(inputs_json["is_first_vote"], false);
+    let proofs = prove_base(Preset::Insecure64, Census::Onchain, inputs).unwrap();
+    assert_base_verifies(Preset::Insecure64, Census::Onchain, &proofs);
+
+    // A mask adds a zero ballot to the slot and carries the placeholder signature.
+    let mut mask = request(Census::Onchain);
+    mask.is_mask_vote = true;
+    mask.vote = vec![];
+    mask.previous_ciphertext = Some(first.encrypted_vote.clone());
+    mask.previous_index = Some(0);
+    let (prepared, inputs) = signed(mask, Some(mask_signature()));
+    assert_eq!(prepared.parent_index_plus_one, 1);
+    assert_ne!(prepared.encrypted_vote, first.encrypted_vote);
+    let proofs = prove_base(Preset::Insecure64, Census::Onchain, inputs).unwrap();
+    assert_base_verifies(Preset::Insecure64, Census::Onchain, &proofs);
+}
+
+#[test]
+fn prove_full_insecure_merkle_verifies_the_fold() {
+    init();
+    let (_, inputs) = signed(request(Census::Merkle), None);
+    let full = prove_full(Preset::Insecure64, Census::Merkle, inputs).unwrap();
+
+    let base = BaseProofs { encryption: full.encryption.clone(), ballot: full.ballot.clone(), timings: Timings::default() };
+    assert!(verify_base_proofs(Preset::Insecure64, Census::Merkle, base).unwrap());
+    assert!(verify_fold_proof(Census::Merkle, full.fold_proof.clone(), full.fold_public_inputs.clone()).unwrap());
+    assert!(full.timings.prove_fold_ms > 0);
+
+    // A different public input must not verify against the fold proof.
+    let mut public_inputs = full.fold_public_inputs.clone();
+    public_inputs[0] = public_inputs[1].clone();
+    if public_inputs[0] != full.fold_public_inputs[0] {
+        assert!(!matches!(verify_fold_proof(Census::Merkle, full.fold_proof, public_inputs), Ok(true)));
+    }
+}
+
+#[test]
+fn bench_reports_every_step() {
+    let report = bench(Preset::Insecure64, Census::Onchain, ProofMode::Base, 2, std::env::var("CRISP_SRS").ok().or_else(|| {
+        std::path::Path::new(LOCAL_SRS).exists().then(|| LOCAL_SRS.to_string())
+    }))
+    .unwrap();
+    let report: Value = serde_json::from_str(&report).unwrap();
+
+    assert_eq!(report["results"].as_array().unwrap().len(), 2);
+    assert_eq!(report["results"][0]["cold"], true);
+    assert!(report["threads"].as_u64().unwrap() >= 1);
+    assert!(report["results"][0]["steps"]["prove_ballot_ms"].as_u64().is_some());
+    // The second run reuses the verification keys.
+    assert_eq!(report["results"][1]["steps"]["vk_ballot_ms"], 0);
+}
+
+/// Heavy (several GiB, about a minute): `cargo test --release -- --ignored`.
+#[test]
+#[ignore]
+fn prove_full_secure_onchain_verifies() {
+    init();
+    let keys = generate_bfv_keys(Preset::Secure8192).unwrap();
+    let mut req = request(Census::Onchain);
+    req.preset = Preset::Secure8192;
+    req.public_key = keys.public_key;
+    let (_, inputs) = signed(req, None);
+    let full = prove_full(Preset::Secure8192, Census::Onchain, inputs).unwrap();
+
+    let base = BaseProofs { encryption: full.encryption.clone(), ballot: full.ballot.clone(), timings: Timings::default() };
+    assert!(verify_base_proofs(Preset::Secure8192, Census::Onchain, base).unwrap());
+    assert!(verify_fold_proof(Census::Onchain, full.fold_proof, full.fold_public_inputs).unwrap());
+}
