@@ -83,9 +83,12 @@ class AztecEngine with WidgetsBindingObserver {
     final web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel('Engine', onMessageReceived: (message) => _fromPage(message.message));
-    // Testnet builds: Safari > Develop > <iPhone> shows the engine page and its worker console.
+    // Debug builds, or `--dart-define=ENGINE_INSPECT=true`: Safari > Develop > <iPhone> shows the engine page and its
+    // worker console. Off otherwise: the page holds the Aztec account keys.
     final platform = web.platform;
-    if (platform is WebKitWebViewController) await platform.setInspectable(true);
+    if (platform is WebKitWebViewController && (kDebugMode || const bool.fromEnvironment('ENGINE_INSPECT'))) {
+      await platform.setInspectable(true);
+    }
     await web.loadRequest(Uri.parse('http://127.0.0.1:${server.port}/index.html'));
     controller.value = web;
     await _pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
