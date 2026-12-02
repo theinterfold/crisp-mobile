@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`
 
 /// Initialize the process-wide SRS with 2^21 + 1 points (what the fold and the secure circuits
 /// need). Barretenberg honors only the first initialization of a process, so this sizes it once for
@@ -123,6 +123,81 @@ Future<String> bench({
   mode: mode,
   runs: runs,
   srsPath: srsPath,
+);
+
+/// A fresh voter key from the OS random source. The app keeps `private_key` in the OS keystore.
+Future<VoterKey> generateVoterKey() =>
+    RustLib.instance.api.crateApiCrispGenerateVoterKey();
+
+/// The address (`0x` + 40 lowercase hex digits) of a 32-byte secp256k1 private key.
+Future<String> voterAddress({required List<int> privateKey}) =>
+    RustLib.instance.api.crateApiCrispVoterAddress(privateKey: privateKey);
+
+/// [`prove_full`] as a stream: an event with `stage` set as each witness and proof step starts, then
+/// one with `proof` set. A failure ends the stream with an error.
+Stream<ProofEvent> proveFullWithProgress({
+  required Preset preset,
+  required Census census,
+  required String inputsJson,
+}) => RustLib.instance.api.crateApiCrispProveFullWithProgress(
+  preset: preset,
+  census: census,
+  inputsJson: inputsJson,
+);
+
+/// `encodeSolidityProof` of the SDK: wrap a fold proof, its public inputs and the ciphertext into
+/// the envelope `CRISPProgram` decodes.
+Future<EncodedInput> encodeSolidityProof({
+  required List<int> foldProof,
+  required List<String> foldPublicInputs,
+  required List<int> encryptedVote,
+  required BigInt parentIndexPlusOne,
+}) => RustLib.instance.api.crateApiCrispEncodeSolidityProof(
+  foldProof: foldProof,
+  foldPublicInputs: foldPublicInputs,
+  encryptedVote: encryptedVote,
+  parentIndexPlusOne: parentIndexPlusOne,
+);
+
+/// `CRISPProgram.ballotDigest(e3Id, slot, ciphertextCommitment)`, computed locally (EIP-712 domain
+/// `CRISP` / `1`). `e3_id` is a decimal or `0x` integer. The voter signs this with [`sign_ballot`].
+Future<String> ballotDigest({
+  required BigInt chainId,
+  required String program,
+  required String e3Id,
+  required String slot,
+  required String ctCommitment,
+}) => RustLib.instance.api.crateApiCrispBallotDigest(
+  chainId: chainId,
+  program: program,
+  e3Id: e3Id,
+  slot: slot,
+  ctCommitment: ctCommitment,
+);
+
+Future<PresetParams> presetParams({required Preset preset}) =>
+    RustLib.instance.api.crateApiCrispPresetParams(preset: preset);
+
+/// The commitment of a serialized committee public key (`computePkCommitment` of the SDK), `0x` +
+/// 64 hex digits. A key is the committee's only if this equals the round's on-chain
+/// `committeePublicKey`; anything else may let its supplier decrypt the ballot.
+Future<String> committeeKeyCommitment({
+  required Preset preset,
+  required List<int> publicKey,
+}) => RustLib.instance.api.crateApiCrispCommitteeKeyCommitment(
+  preset: preset,
+  publicKey: publicKey,
+);
+
+/// The commitment of a serialized ciphertext (`computeCiphertextCommitment`), `0x` + 64 hex digits.
+/// A slot head received from a server is a valid parent only if this equals the commitment
+/// `CRISPProgram` stored for its tree index.
+Future<String> ciphertextCommitment({
+  required Preset preset,
+  required List<int> ciphertext,
+}) => RustLib.instance.api.crateApiCrispCiphertextCommitment(
+  preset: preset,
+  ciphertext: ciphertext,
 );
 
 /// Everything needed to encrypt a ballot before the voter has signed anything
@@ -255,6 +330,50 @@ class BfvKeyPair {
 /// How a round proves voter eligibility: a Merkle proof over a census, or the on-chain voting power.
 enum Census { merkle, onchain }
 
+/// A ballot as `CRISPProgram.publishInput` takes it, with the identity the CRISP server matches it by.
+class EncodedInput {
+  /// `0x` + hex of `abi.encode(proof, slot, commitment, hash, parentIndexPlusOne, ciphertext)`:
+  /// the `encoded_proof` of `voting/broadcast`.
+  final String envelope;
+
+  /// `0x` + 40 hex digits.
+  final String slotAddress;
+
+  /// `0x` + 64 hex digits.
+  final String ciphertextCommitment;
+
+  /// `0x` + 64 hex digits: `keccak256(ciphertext)`.
+  final String ciphertextHash;
+  final BigInt parentIndexPlusOne;
+
+  const EncodedInput({
+    required this.envelope,
+    required this.slotAddress,
+    required this.ciphertextCommitment,
+    required this.ciphertextHash,
+    required this.parentIndexPlusOne,
+  });
+
+  @override
+  int get hashCode =>
+      envelope.hashCode ^
+      slotAddress.hashCode ^
+      ciphertextCommitment.hashCode ^
+      ciphertextHash.hashCode ^
+      parentIndexPlusOne.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EncodedInput &&
+          runtimeType == other.runtimeType &&
+          envelope == other.envelope &&
+          slotAddress == other.slotAddress &&
+          ciphertextCommitment == other.ciphertextCommitment &&
+          ciphertextHash == other.ciphertextHash &&
+          parentIndexPlusOne == other.parentIndexPlusOne;
+}
+
 /// The base proofs plus the fold proof (`evm`: keccak, zero-knowledge) that L1 verifies.
 class FullProof {
   final ProofArtifacts encryption;
@@ -341,6 +460,32 @@ class PreparedBallot {
 /// Which BFV parameter set (and therefore which compiled circuits) a ballot uses.
 enum Preset { insecure64, secure8192 }
 
+/// The BFV parameters of a preset, to compare with the ones a round registers on the coordinator.
+class PresetParams {
+  final int degree;
+  final BigInt plaintextModulus;
+  final Uint64List moduli;
+
+  const PresetParams({
+    required this.degree,
+    required this.plaintextModulus,
+    required this.moduli,
+  });
+
+  @override
+  int get hashCode =>
+      degree.hashCode ^ plaintextModulus.hashCode ^ moduli.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PresetParams &&
+          runtimeType == other.runtimeType &&
+          degree == other.degree &&
+          plaintextModulus == other.plaintextModulus &&
+          moduli == other.moduli;
+}
+
 /// One Barretenberg proof with everything a recursive verifier takes.
 class ProofArtifacts {
   final Uint8List proof;
@@ -385,8 +530,38 @@ class ProofArtifacts {
           vkHash == other.vkHash;
 }
 
+/// What [`prove_full_with_progress`] streams: a step that just started, or the finished proof.
+/// Exactly one field is set.
+class ProofEvent {
+  final ProofStage? stage;
+  final FullProof? proof;
+
+  const ProofEvent({this.stage, this.proof});
+
+  @override
+  int get hashCode => stage.hashCode ^ proof.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ProofEvent &&
+          runtimeType == other.runtimeType &&
+          stage == other.stage &&
+          proof == other.proof;
+}
+
 /// What [`bench`] proves: the two base circuits, or the base circuits plus the fold.
 enum ProofMode { base, full }
+
+/// One step of [`prove_full_with_progress`], reported as it starts.
+enum ProofStage {
+  witnessEncryption,
+  proveEncryption,
+  witnessBallot,
+  proveBallot,
+  witnessFold,
+  proveFold,
+}
 
 /// Wall-clock time of each step in milliseconds. Steps that did not run are zero. Verification keys
 /// are precomputed and embedded, so no step computes one.
@@ -434,4 +609,25 @@ class Timings {
           proveBallotMs == other.proveBallotMs &&
           proveFoldMs == other.proveFoldMs &&
           totalMs == other.totalMs;
+}
+
+/// A voter's secp256k1 key: 32 secret bytes and the Ethereum address derived from them.
+class VoterKey {
+  final Uint8List privateKey;
+
+  /// `0x` + 40 lowercase hex digits.
+  final String address;
+
+  const VoterKey({required this.privateKey, required this.address});
+
+  @override
+  int get hashCode => privateKey.hashCode ^ address.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VoterKey &&
+          runtimeType == other.runtimeType &&
+          privateKey == other.privateKey &&
+          address == other.address;
 }

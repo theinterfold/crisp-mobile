@@ -406,13 +406,26 @@ fn revote_and_mask_over_an_occupied_slot_prove() {
 #[test]
 fn prove_full_insecure_merkle_verifies_the_fold() {
     init();
-    let (_, inputs) = signed(request(Census::Merkle), None);
+    let (prepared, inputs) = signed(request(Census::Merkle), None);
     let full = prove_full(Preset::Insecure64, Census::Merkle, inputs).unwrap();
 
     let base = BaseProofs { encryption: full.encryption.clone(), ballot: full.ballot.clone(), timings: Timings::default() };
     assert!(verify_base_proofs(Preset::Insecure64, Census::Merkle, base).unwrap());
     assert!(verify_fold_proof(Census::Merkle, full.fold_proof.clone(), full.fold_public_inputs.clone()).unwrap());
     assert!(full.timings.prove_fold_ms > 0);
+
+    // The envelope names the slot and ciphertext this ballot was made for: the public-input
+    // positions it reads are the fold circuit's, and the server matches an input by these values.
+    let input = encode_solidity_proof(
+        full.fold_proof.clone(),
+        full.fold_public_inputs.clone(),
+        prepared.encrypted_vote.clone(),
+        prepared.parent_index_plus_one,
+    )
+    .unwrap();
+    assert_eq!(input.slot_address, signing::address_of(&voter()));
+    assert_eq!(input.ciphertext_commitment, prepared.ct_commitment);
+    assert_eq!(input.ciphertext_hash, format!("0x{}", hex::encode(signing::keccak256(&prepared.encrypted_vote))));
 
     // A different public input must not verify against the fold proof.
     let mut public_inputs = full.fold_public_inputs.clone();
@@ -473,4 +486,93 @@ fn prove_full_secure_onchain_verifies() {
     let base = BaseProofs { encryption: full.encryption.clone(), ballot: full.ballot.clone(), timings: Timings::default() };
     assert!(verify_base_proofs(Preset::Secure8192, Census::Onchain, base).unwrap());
     assert!(verify_fold_proof(Census::Onchain, full.fold_proof, full.fold_public_inputs).unwrap());
+}
+
+/// Values the web SDK and viem produced (`scripts/ethereum-fixtures.mjs`).
+fn sdk_pins() -> Value {
+    serde_json::from_str(include_str!("../testdata/ethereum.json")).unwrap()
+}
+
+fn hex_of(value: &Value) -> Vec<u8> {
+    hex::decode(value.as_str().unwrap().trim_start_matches("0x")).unwrap()
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value.as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn solidity_envelope_is_byte_identical_to_the_sdk() {
+    let pins = sdk_pins();
+    let e = &pins["envelope"];
+    let input = encode_solidity_proof(
+        hex_of(&e["proof"]),
+        strings(&e["public_inputs"]),
+        hex_of(&e["encrypted_vote"]),
+        e["parent_index_plus_one"].as_u64().unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(input.envelope, e["encoded"].as_str().unwrap());
+    assert_eq!(input.ciphertext_hash, e["ciphertext_hash"].as_str().unwrap());
+    assert_eq!(input.slot_address, "0xa59d1b8e66d3e4459bea570bc49eb5c90772dbd5");
+    assert_eq!(input.parent_index_plus_one, 5);
+}
+
+#[test]
+fn ballot_digest_equals_the_program_digest() {
+    // viem's `hashTypedData`, which also equals `CRISPProgram.ballotDigest` on Sepolia (read with
+    // `cast call` for these inputs).
+    let d = &sdk_pins()["ballot_digest"];
+    let digest = ballot_digest(
+        d["chain_id"].as_u64().unwrap(),
+        d["program"].as_str().unwrap().to_string(),
+        d["e3_id"].as_str().unwrap().to_string(),
+        d["slot"].as_str().unwrap().to_string(),
+        d["ct_commitment"].as_str().unwrap().to_string(),
+    )
+    .unwrap();
+
+    assert_eq!(digest, d["digest"].as_str().unwrap());
+    assert_eq!(digest, "0x1175a620715b80e24058f14fb02bc185ebd6d788327382d809d90693036d24a8");
+}
+
+#[test]
+fn committee_key_and_ciphertext_commitments_match_the_sdk() {
+    let k = &sdk_pins()["insecure_64"];
+
+    assert_eq!(
+        committee_key_commitment(Preset::Insecure64, hex_of(&k["public_key"])).unwrap(),
+        k["public_key_commitment"].as_str().unwrap()
+    );
+    assert_eq!(
+        ciphertext_commitment(Preset::Insecure64, hex_of(&k["ciphertext"])).unwrap(),
+        k["ciphertext_commitment"].as_str().unwrap()
+    );
+    // Bytes that are not a key are an error, never a commitment that could be compared.
+    assert!(committee_key_commitment(Preset::Insecure64, vec![1, 2, 3]).is_err());
+}
+
+#[test]
+fn voter_key_derives_the_address_viem_derives() {
+    let v = &sdk_pins()["voter"];
+    let address = voter_address(hex_of(&v["private_key"])).unwrap();
+    assert_eq!(address, v["address"].as_str().unwrap().to_lowercase());
+
+    // A generated key is a different, working key: its address is what its signatures recover to.
+    let key = generate_voter_key().unwrap();
+    assert_eq!(key.private_key.len(), 32);
+    assert_eq!(key.address, voter_address(key.private_key.clone()).unwrap());
+    assert_ne!(key.private_key, hex_of(&v["private_key"]));
+}
+
+#[test]
+fn insecure_preset_equals_the_parameters_sepolia_registers() {
+    // `Interfold.paramSetRegistry(4)` on the Sepolia v0.20.0 deployment. The app only votes in a
+    // round whose registered parameters equal a preset's, so a drift here would stop every vote.
+    let params = preset_params(Preset::Insecure64).unwrap();
+
+    assert_eq!(params.degree, 64);
+    assert_eq!(params.plaintext_modulus, 17_000_000);
+    assert_eq!(params.moduli, vec![134_217_089, 134_215_681, 134_215_553]);
 }

@@ -10,8 +10,8 @@ use noir_rs::barretenberg::api::{self, circuit_prove, circuit_verify};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::api::crisp::{BaseProofs, Census, FullProof, Preset, ProofArtifacts, Timings};
-use crate::circuits::{self, CircuitKey};
+use crate::api::crisp::{BaseProofs, Census, FullProof, Preset, ProofArtifacts, ProofStage, Timings};
+use crate::circuits::{self, CircuitKey, Kind};
 use crate::witness;
 
 /// The fold and the secure circuits are 2^21 gates (dyadic), so proving needs 2^21 points.
@@ -116,15 +116,31 @@ struct Step {
     prove_ms: u64,
 }
 
+/// Reports each step of a proof to the caller.
+pub(crate) type Progress<'a> = &'a (dyn Fn(ProofStage) + Sync);
+
+fn stage(key: CircuitKey, proving: bool) -> ProofStage {
+    match (key.kind, proving) {
+        (Kind::Encryption, false) => ProofStage::WitnessEncryption,
+        (Kind::Encryption, true) => ProofStage::ProveEncryption,
+        (Kind::Ballot, false) => ProofStage::WitnessBallot,
+        (Kind::Ballot, true) => ProofStage::ProveBallot,
+        (Kind::Fold, false) => ProofStage::WitnessFold,
+        (Kind::Fold, true) => ProofStage::ProveFold,
+    }
+}
+
 /// Solve and prove one circuit.
-fn run_circuit(key: CircuitKey, inputs_json: &str, want_returns: bool) -> Result<Step> {
+fn run_circuit(key: CircuitKey, inputs_json: &str, want_returns: bool, progress: Progress) -> Result<Step> {
     let circuit = circuits::load(key)?;
     let vk = verification_key(key)?;
 
+    progress(stage(key, false));
     let start = Instant::now();
     let solved = witness::generate(&circuit, inputs_json, want_returns)
         .with_context(|| format!("{} witness", key.label()))?;
     let witness_ms = ms(start);
+    progress(stage(key, true));
 
     let start = Instant::now();
     let response = {
@@ -151,10 +167,10 @@ struct Base {
     ballot: Step,
 }
 
-fn run_base(preset: Preset, census: Census, inputs_json: &str, want_ballot_returns: bool) -> Result<Base> {
+fn run_base(preset: Preset, census: Census, inputs_json: &str, want_ballot_returns: bool, progress: Progress) -> Result<Base> {
     ensure_srs()?;
-    let encryption = run_circuit(CircuitKey::encryption(preset), inputs_json, false)?;
-    let ballot = run_circuit(CircuitKey::ballot(preset, census), inputs_json, want_ballot_returns)?;
+    let encryption = run_circuit(CircuitKey::encryption(preset), inputs_json, false, progress)?;
+    let ballot = run_circuit(CircuitKey::ballot(preset, census), inputs_json, want_ballot_returns, progress)?;
 
     Ok(Base { encryption, ballot })
 }
@@ -171,7 +187,7 @@ fn base_timings(base: &Base) -> Timings {
 
 pub(crate) fn prove_base(preset: Preset, census: Census, inputs_json: &str) -> Result<BaseProofs> {
     let start = Instant::now();
-    let base = run_base(preset, census, inputs_json, false)?;
+    let base = run_base(preset, census, inputs_json, false, &|_| {})?;
     let mut timings = base_timings(&base);
     timings.total_ms = ms(start);
 
@@ -216,12 +232,16 @@ fn fold_inputs(census: Census, inputs_json: &str, base: &Base) -> Result<String>
 }
 
 pub(crate) fn prove_full(preset: Preset, census: Census, inputs_json: &str) -> Result<FullProof> {
+    prove_full_with(preset, census, inputs_json, &|_| {})
+}
+
+pub(crate) fn prove_full_with(preset: Preset, census: Census, inputs_json: &str, progress: Progress) -> Result<FullProof> {
     let start = Instant::now();
-    let base = run_base(preset, census, inputs_json, true)?;
+    let base = run_base(preset, census, inputs_json, true, progress)?;
     let mut timings = base_timings(&base);
 
     let fold_json = fold_inputs(census, inputs_json, &base)?;
-    let fold = run_circuit(CircuitKey::fold(census), &fold_json, false)?;
+    let fold = run_circuit(CircuitKey::fold(census), &fold_json, false, progress)?;
     timings.witness_fold_ms = fold.witness_ms;
     timings.prove_fold_ms = fold.prove_ms;
     timings.total_ms = ms(start);

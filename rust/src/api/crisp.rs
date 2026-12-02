@@ -13,6 +13,8 @@
 
 use anyhow::Result;
 
+use crate::frb_generated::StreamSink;
+
 /// Which BFV parameter set (and therefore which compiled circuits) a ballot uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Preset {
@@ -218,4 +220,124 @@ pub fn bench(
     srs_path: Option<String>,
 ) -> Result<String> {
     crate::bench::run(preset, census, mode, runs, srs_path.as_deref())
+}
+
+/// A voter's secp256k1 key: 32 secret bytes and the Ethereum address derived from them.
+#[derive(Clone, Debug)]
+pub struct VoterKey {
+    pub private_key: Vec<u8>,
+    /// `0x` + 40 lowercase hex digits.
+    pub address: String,
+}
+
+/// A fresh voter key from the OS random source. The app keeps `private_key` in the OS keystore.
+pub fn generate_voter_key() -> Result<VoterKey> {
+    let (private_key, address) = crate::signing::generate_voter_key()?;
+
+    Ok(VoterKey { private_key, address })
+}
+
+/// The address (`0x` + 40 lowercase hex digits) of a 32-byte secp256k1 private key.
+pub fn voter_address(private_key: Vec<u8>) -> Result<String> {
+    crate::signing::address_of_private_key(&private_key)
+}
+
+/// One step of [`prove_full_with_progress`], reported as it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofStage {
+    WitnessEncryption,
+    ProveEncryption,
+    WitnessBallot,
+    ProveBallot,
+    WitnessFold,
+    ProveFold,
+}
+
+/// What [`prove_full_with_progress`] streams: a step that just started, or the finished proof.
+/// Exactly one field is set.
+#[derive(Clone, Debug)]
+pub struct ProofEvent {
+    pub stage: Option<ProofStage>,
+    pub proof: Option<FullProof>,
+}
+
+/// [`prove_full`] as a stream: an event with `stage` set as each witness and proof step starts, then
+/// one with `proof` set. A failure ends the stream with an error.
+pub fn prove_full_with_progress(
+    preset: Preset,
+    census: Census,
+    inputs_json: String,
+    progress: StreamSink<ProofEvent>,
+) -> Result<()> {
+    let proof = crate::prover::prove_full_with(preset, census, &inputs_json, &|stage| {
+        // A closed stream means the app stopped listening; the proof still completes.
+        let _ = progress.add(ProofEvent { stage: Some(stage), proof: None });
+    })?;
+    let _ = progress.add(ProofEvent { stage: None, proof: Some(proof) });
+
+    Ok(())
+}
+
+/// A ballot as `CRISPProgram.publishInput` takes it, with the identity the CRISP server matches it by.
+#[derive(Clone, Debug)]
+pub struct EncodedInput {
+    /// `0x` + hex of `abi.encode(proof, slot, commitment, hash, parentIndexPlusOne, ciphertext)`:
+    /// the `encoded_proof` of `voting/broadcast`.
+    pub envelope: String,
+    /// `0x` + 40 hex digits.
+    pub slot_address: String,
+    /// `0x` + 64 hex digits.
+    pub ciphertext_commitment: String,
+    /// `0x` + 64 hex digits: `keccak256(ciphertext)`.
+    pub ciphertext_hash: String,
+    pub parent_index_plus_one: u64,
+}
+
+/// `encodeSolidityProof` of the SDK: wrap a fold proof, its public inputs and the ciphertext into
+/// the envelope `CRISPProgram` decodes.
+pub fn encode_solidity_proof(
+    fold_proof: Vec<u8>,
+    fold_public_inputs: Vec<String>,
+    encrypted_vote: Vec<u8>,
+    parent_index_plus_one: u64,
+) -> Result<EncodedInput> {
+    crate::ethereum::encode_solidity_proof(&fold_proof, &fold_public_inputs, &encrypted_vote, parent_index_plus_one)
+}
+
+/// `CRISPProgram.ballotDigest(e3Id, slot, ciphertextCommitment)`, computed locally (EIP-712 domain
+/// `CRISP` / `1`). `e3_id` is a decimal or `0x` integer. The voter signs this with [`sign_ballot`].
+pub fn ballot_digest(
+    chain_id: u64,
+    program: String,
+    e3_id: String,
+    slot: String,
+    ct_commitment: String,
+) -> Result<String> {
+    crate::ethereum::ballot_digest(chain_id, &program, &e3_id, &slot, &ct_commitment)
+}
+
+/// The BFV parameters of a preset, to compare with the ones a round registers on the coordinator.
+#[derive(Clone, Debug)]
+pub struct PresetParams {
+    pub degree: u32,
+    pub plaintext_modulus: u64,
+    pub moduli: Vec<u64>,
+}
+
+pub fn preset_params(preset: Preset) -> Result<PresetParams> {
+    crate::prepare::preset_params(preset)
+}
+
+/// The commitment of a serialized committee public key (`computePkCommitment` of the SDK), `0x` +
+/// 64 hex digits. A key is the committee's only if this equals the round's on-chain
+/// `committeePublicKey`; anything else may let its supplier decrypt the ballot.
+pub fn committee_key_commitment(preset: Preset, public_key: Vec<u8>) -> Result<String> {
+    crate::prepare::committee_key_commitment(preset, &public_key)
+}
+
+/// The commitment of a serialized ciphertext (`computeCiphertextCommitment`), `0x` + 64 hex digits.
+/// A slot head received from a server is a valid parent only if this equals the commitment
+/// `CRISPProgram` stored for its tree index.
+pub fn ciphertext_commitment(preset: Preset, ciphertext: Vec<u8>) -> Result<String> {
+    crate::prepare::ciphertext_commitment(preset, &ciphertext)
 }

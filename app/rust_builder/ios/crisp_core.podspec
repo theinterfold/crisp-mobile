@@ -1,9 +1,9 @@
 #
 # To learn more about a Podspec see http://guides.cocoapods.org/syntax/podspec.html.
-# Run `pod lib lint crisp_bridge.podspec` to validate before publishing.
+# Run `pod lib lint crisp_core.podspec` to validate before publishing.
 #
 Pod::Spec.new do |s|
-  s.name             = 'crisp_bridge'
+  s.name             = 'crisp_core'
   s.version          = '0.0.1'
   s.summary          = 'A new Flutter FFI plugin project.'
   s.description      = <<-DESC
@@ -38,8 +38,8 @@ A new Flutter FFI plugin project.
   }
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
-    # Flutter.framework does not contain a i386 slice.
-    'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386',
+    # Flutter.framework has no i386 slice; Barretenberg has no x86_64 simulator library.
+    'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386 x86_64',
     # Barretenberg is C++: link the system libc++.
     'OTHER_LDFLAGS' => '-force_load ${BUILT_PRODUCTS_DIR}/libcrisp_core.a -lc++',
   }

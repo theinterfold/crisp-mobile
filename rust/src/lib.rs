@@ -10,6 +10,7 @@ mod bench;
 mod frb_generated;
 mod census;
 mod circuits;
+mod ethereum;
 mod prepare;
 mod prover;
 mod signing;

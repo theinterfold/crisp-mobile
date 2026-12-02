@@ -27,6 +27,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
   @protected
+  RustStreamSink<ProofEvent> dco_decode_StreamSink_proof_event_Sse(dynamic raw);
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -48,10 +51,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BaseProofs dco_decode_box_autoadd_base_proofs(dynamic raw);
 
   @protected
+  FullProof dco_decode_box_autoadd_full_proof(dynamic raw);
+
+  @protected
+  ProofStage dco_decode_box_autoadd_proof_stage(dynamic raw);
+
+  @protected
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
   Census dco_decode_census(dynamic raw);
+
+  @protected
+  EncodedInput dco_decode_encoded_input(dynamic raw);
 
   @protected
   FullProof dco_decode_full_proof(dynamic raw);
@@ -75,6 +87,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  FullProof? dco_decode_opt_box_autoadd_full_proof(dynamic raw);
+
+  @protected
+  ProofStage? dco_decode_opt_box_autoadd_proof_stage(dynamic raw);
+
+  @protected
   BigInt? dco_decode_opt_box_autoadd_u_64(dynamic raw);
 
   @protected
@@ -87,10 +105,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Preset dco_decode_preset(dynamic raw);
 
   @protected
+  PresetParams dco_decode_preset_params(dynamic raw);
+
+  @protected
   ProofArtifacts dco_decode_proof_artifacts(dynamic raw);
 
   @protected
+  ProofEvent dco_decode_proof_event(dynamic raw);
+
+  @protected
   ProofMode dco_decode_proof_mode(dynamic raw);
+
+  @protected
+  ProofStage dco_decode_proof_stage(dynamic raw);
 
   @protected
   Timings dco_decode_timings(dynamic raw);
@@ -108,7 +135,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  VoterKey dco_decode_voter_key(dynamic raw);
+
+  @protected
   AnyhowException sse_decode_AnyhowException(SseDeserializer deserializer);
+
+  @protected
+  RustStreamSink<ProofEvent> sse_decode_StreamSink_proof_event_Sse(
+    SseDeserializer deserializer,
+  );
 
   @protected
   String sse_decode_String(SseDeserializer deserializer);
@@ -134,10 +169,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BaseProofs sse_decode_box_autoadd_base_proofs(SseDeserializer deserializer);
 
   @protected
+  FullProof sse_decode_box_autoadd_full_proof(SseDeserializer deserializer);
+
+  @protected
+  ProofStage sse_decode_box_autoadd_proof_stage(SseDeserializer deserializer);
+
+  @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
   Census sse_decode_census(SseDeserializer deserializer);
+
+  @protected
+  EncodedInput sse_decode_encoded_input(SseDeserializer deserializer);
 
   @protected
   FullProof sse_decode_full_proof(SseDeserializer deserializer);
@@ -161,6 +205,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  FullProof? sse_decode_opt_box_autoadd_full_proof(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ProofStage? sse_decode_opt_box_autoadd_proof_stage(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BigInt? sse_decode_opt_box_autoadd_u_64(SseDeserializer deserializer);
 
   @protected
@@ -173,10 +227,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Preset sse_decode_preset(SseDeserializer deserializer);
 
   @protected
+  PresetParams sse_decode_preset_params(SseDeserializer deserializer);
+
+  @protected
   ProofArtifacts sse_decode_proof_artifacts(SseDeserializer deserializer);
 
   @protected
+  ProofEvent sse_decode_proof_event(SseDeserializer deserializer);
+
+  @protected
   ProofMode sse_decode_proof_mode(SseDeserializer deserializer);
+
+  @protected
+  ProofStage sse_decode_proof_stage(SseDeserializer deserializer);
 
   @protected
   Timings sse_decode_timings(SseDeserializer deserializer);
@@ -194,8 +257,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  VoterKey sse_decode_voter_key(SseDeserializer deserializer);
+
+  @protected
   void sse_encode_AnyhowException(
     AnyhowException self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_proof_event_Sse(
+    RustStreamSink<ProofEvent> self,
     SseSerializer serializer,
   );
 
@@ -227,10 +299,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_full_proof(
+    FullProof self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_proof_stage(
+    ProofStage self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_census(Census self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_encoded_input(EncodedInput self, SseSerializer serializer);
 
   @protected
   void sse_encode_full_proof(FullProof self, SseSerializer serializer);
@@ -260,6 +347,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_full_proof(
+    FullProof? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_proof_stage(
+    ProofStage? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_64(BigInt? self, SseSerializer serializer);
 
   @protected
@@ -278,13 +377,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_preset(Preset self, SseSerializer serializer);
 
   @protected
+  void sse_encode_preset_params(PresetParams self, SseSerializer serializer);
+
+  @protected
   void sse_encode_proof_artifacts(
     ProofArtifacts self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_proof_event(ProofEvent self, SseSerializer serializer);
+
+  @protected
   void sse_encode_proof_mode(ProofMode self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_proof_stage(ProofStage self, SseSerializer serializer);
 
   @protected
   void sse_encode_timings(Timings self, SseSerializer serializer);
@@ -300,6 +408,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_voter_key(VoterKey self, SseSerializer serializer);
 }
 
 // Section: wire_class

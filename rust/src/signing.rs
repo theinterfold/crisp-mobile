@@ -103,3 +103,21 @@ pub(crate) fn address_of(key: &SigningKey) -> String {
 
     format!("0x{}", hex::encode(&hash[12..]))
 }
+
+/// A fresh secp256k1 key from the OS random source: the key bytes and its address.
+pub(crate) fn generate_voter_key() -> Result<(Vec<u8>, String)> {
+    loop {
+        let bytes: [u8; 32] = rand::random();
+        // A random 32-byte string is outside the curve order with probability about 2^-128.
+        if let Ok(key) = SigningKey::from_slice(&bytes) {
+            return Ok((bytes.to_vec(), address_of(&key)));
+        }
+    }
+}
+
+/// The Ethereum address of a private key.
+pub(crate) fn address_of_private_key(private_key: &[u8]) -> Result<String> {
+    let key = SigningKey::from_slice(private_key).map_err(|e| anyhow!("invalid private key: {e}"))?;
+
+    Ok(address_of(&key))
+}

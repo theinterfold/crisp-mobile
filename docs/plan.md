@@ -22,13 +22,14 @@ crisp_core (Rust, rust/):
 Rule: anything that must produce the same bytes as `@crisp-e3/sdk` lives in Rust and is tested
 against the SDK. Dart holds UI, networking and storage.
 
-## What exists (milestone 0, done)
+## What exists (milestone 1)
 
 | Part | State |
 |---|---|
-| `rust/` `crisp_core` | `prepare_ballot`, `sign_ballot`, `attach_signature`, `prove_base`, `prove_full`, `verify_*`, `bench`. 15 tests: witnesses equal the SDK's, proofs verify, Merkle and signature match viem / the SDK |
+| `rust/` `crisp_core` | `prepare_ballot`, `sign_ballot`, `attach_signature`, `prove_base`, `prove_full`, `prove_full_with_progress`, `verify_*`, `bench`, plus the Ethereum side: `encode_solidity_proof`, `ballot_digest`, `committee_key_commitment`, `ciphertext_commitment`, `preset_params`, `generate_voter_key`. 20 tests and 2 heavy ignored tests: witnesses, Merkle, signature, Solidity envelope, EIP-712 digest and commitments equal the SDK, viem and the live Sepolia contracts |
 | `circuits/` | Compiled circuits exported from `@crisp-e3/sdk` 0.29.0 (`scripts/export-circuits.mjs`) |
-| `app/` | Flutter app (Flutter 3.50) with a benchmark screen calling `bench` |
+| `app/` | Flutter app (Flutter 3.50). **Vote** tab: voter key in the OS keystore, round and eligibility from the server and Sepolia, committee key and census checked against Sepolia, native proving with progress, relay through the CRISP server, receipt and tally. **Benchmark** tab: the proving benchmark |
+| Sepolia | Two test rounds requested for the app (`docs/sepolia-voting.md`) |
 | Android | arm64, Android 11+ (API 30: the libc++ that Barretenberg's Android library needs) |
 | iOS | Project ready; needs Xcode to build (see `docs/run-on-phones.md`) |
 
@@ -37,15 +38,15 @@ against the SDK. Dart holds UI, networking and storage.
 | Feature | Web source | Where it goes | Notes |
 |---|---|---|---|
 | Ballot: encrypt, inputs, witness, proofs | `vote.ts`, `circuitInputs.ts` | Rust (done) | |
-| Ballot digest (`CRISPProgram.ballotDigest`) | contract read | Dart (eth_call) | the bench builds it locally |
-| Round state, BFV params, input window | `round.ts`, `state.ts` | Dart | JSON-RPC reads; ABI from `@crisp-e3/contracts` |
-| Committee public key (+ authenticity check) | `committeeKey.ts` | Dart fetch + Rust check | `isCommitteeKeyAuthentic` needs the BFV commitment: Rust (`zk-inputs`) |
-| Slot head / previous ciphertext (re-vote, mask) | `slotHead.ts`, `headRule.ts`, `da.ts` | Dart (reads) + Rust (ciphertext checks) | DA readers: HTTP / Avail |
-| Census: token holders, Merkle leaves | `api.ts` (`getTokenHolderHashes`) | Dart | tree + proof in Rust (done) |
-| On-chain voting power | `getOnchainVotingPower` | Dart | governance census |
-| Submit a ballot on Ethereum | `encodeSolidityProof` (`envelope.ts`) + wallet tx or server `broadcastVote` | Rust (encoding) + Dart (send) | |
-| Results | `decodeTally`, `getRoundResult` | Dart | |
-| Wallet / slot key | wagmi (web) | Dart | WalletConnect / embedded key; key storage in the OS keystore |
+| Ballot digest (`CRISPProgram.ballotDigest`) | contract read | Rust (done) + Dart check | computed locally (EIP-712), compared with the contract read |
+| Round state, BFV params, input window | `round.ts`, `state.ts` | Dart (done) | JSON-RPC reads through the server's `/chain/rpc`; decoders tested against recorded Sepolia responses |
+| Committee public key (+ authenticity check) | `committeeKey.ts` | Dart fetch + Rust check (done) | the server gives the key bytes; the app compares their commitment with `Interfold.getE3`. It does not scan the registry logs |
+| Slot head / previous ciphertext (re-vote, mask) | `slotHead.ts`, `headRule.ts`, `da.ts` | Dart (head read + commitment check, done); re-vote and mask screens open | the app takes the head from `state/previous-ciphertext`, not from DA readers |
+| Census: token holders, Merkle leaves | `api.ts` (`getTokenHolderHashes`) | Dart (done) + Rust (done) | the app compares the Merkle root with `getRoundData` |
+| On-chain voting power | `getOnchainVotingPower` | Dart (read done) | governance census; no live round tested |
+| Submit a ballot on Ethereum | `encodeSolidityProof` (`envelope.ts`) + server `broadcastVote` | Rust (encoding, done) + Dart (relay, done) | the server pays the gas. The wallet path (`send_from_wallet`) is not offered |
+| Results | `decodeTally`, `getRoundResult` | Dart (done) | `CRISPProgram.decodeTally`, then `state/result` |
+| Wallet / slot key | wagmi (web) | Dart (done) | generated in Rust, stored with `flutter_secure_storage`; no wallet connection |
 | Aztec path (poll app): PXE, account, `cast`, staging pass, register | `@crisp-e3/aztec`, aztec.js | **open** | no Dart or Rust Aztec client exists |
 | ZKPassport registration | ZKPassport app + `@zkpassport/sdk` (`lib/zkpassport.ts`, `PassportStep.tsx`) | Dart (request URL, bridge) | see decision 5 |
 
@@ -75,11 +76,16 @@ against the SDK. Dart holds UI, networking and storage.
    the verifier accepts face-match proofs only from the official app. Registration still needs
    Aztec (decision 2).
 
-## Next slice (after the phone benchmark)
+## Next slice
 
-Vote in an Ethereum CRISP round from the app, end to end on Sepolia:
-1. Dart: read a round (state, input window, committee key, BFV params) from a configured
-   `CRISPProgram` + Interfold.
-2. Rust: authenticate the committee key; build, sign and prove a full ballot; encode the
-   Solidity proof envelope.
-3. Dart: submit (wallet or CRISP server relay) and show the receipt; read the result.
+Finish and extend the Ethereum path:
+1. **Verify the first live ballot on a device.** The app, the parity tests and the round requests
+   are done (see `docs/sepolia-voting.md`). The emulator was stopped before the ballot was cast, so
+   the acceptance by the live server and the Sepolia `publishInput` transaction are not yet shown.
+   Start the emulator, install the APK, open a round (the request commands are in
+   `docs/sepolia-voting.md`) and cast.
+2. Re-vote and mask (the Rust inputs and the slot-head check already exist; add the screens and the
+   mask target choice from `GET state/eligible-addresses`).
+3. On-chain census rounds (governance): the Rust circuit and the `votingPowerOf` read exist; test
+   them with a round of that kind.
+4. Proving memory on real phones, then the Aztec path (decision 2) and ZKPassport (decision 5).

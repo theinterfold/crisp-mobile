@@ -8,7 +8,7 @@ use num_bigint::BigUint;
 use serde_json::{json, Value};
 use zk_inputs::ZKInputsGenerator;
 
-use crate::api::crisp::{BallotRequest, BfvKeyPair, Census, PreparedBallot, Preset};
+use crate::api::crisp::{BallotRequest, BfvKeyPair, Census, PreparedBallot, Preset, PresetParams};
 use crate::census::{self, parse_big};
 
 /// `MAX_MSG_NON_ZERO_COEFFS` of the SDK.
@@ -37,6 +37,36 @@ pub(crate) fn generate_bfv_keys(preset: Preset) -> Result<BfvKeyPair> {
     let (secret_key, public_key) = generator(preset)?.generate_keys().map_err(|e| anyhow!("generating BFV keys: {e}"))?;
 
     Ok(BfvKeyPair { secret_key, public_key })
+}
+
+pub(crate) fn preset_params(preset: Preset) -> Result<PresetParams> {
+    let params = generator(preset)?.get_bfv_params();
+
+    Ok(PresetParams {
+        degree: params.degree() as u32,
+        plaintext_modulus: params.plaintext(),
+        moduli: params.moduli().to_vec(),
+    })
+}
+
+fn hex_commitment(bytes: &[u8]) -> String {
+    format!("0x{}", hex::encode(bytes))
+}
+
+pub(crate) fn committee_key_commitment(preset: Preset, public_key: &[u8]) -> Result<String> {
+    let commitment = generator(preset)?
+        .compute_public_key_commitment(public_key)
+        .map_err(|e| anyhow!("committee key commitment: {e}"))?;
+
+    Ok(hex_commitment(&commitment))
+}
+
+pub(crate) fn ciphertext_commitment(preset: Preset, ciphertext: &[u8]) -> Result<String> {
+    let commitment = generator(preset)?
+        .compute_ciphertext_commitment(ciphertext)
+        .map_err(|e| anyhow!("ciphertext commitment: {e}"))?;
+
+    Ok(hex_commitment(&commitment))
 }
 
 /// `encodeVote`: the coefficients, `degree` entries long.
