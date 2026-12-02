@@ -85,19 +85,32 @@ memory figures are reliable.
 
 ### Prepare the iPhone (one time)
 
-1. Connect the iPhone with USB. Tap **Trust**.
-2. Open **Settings > Privacy & Security > Developer Mode**. Turn it on. The iPhone restarts.
+1. Connect the iPhone with a data cable. Unlock it and tap **Trust**.
+2. In Xcode, open **Window > Devices and Simulators** and wait until the iPhone shows.
+3. On the iPhone, open **Settings > Privacy & Security > Developer Mode** (at the bottom). Turn it
+   on. The iPhone restarts. Tap **Turn On**.
+
+The Apple ID in Xcode can be different from the Apple ID on the iPhone.
 
 ### Set the signing team (one time)
 
-1. Run `open ~/Documents/zk/crisp-mobile/app/ios/Runner.xcworkspace`.
-2. Select **Runner** (project) > target **Runner** > **Signing & Capabilities**.
-3. Set **Team** to your Apple ID team.
-4. If Xcode says that the bundle identifier is not available, change it
-   (for example `com.<yourname>.crisp`).
-5. If Xcode says that your team does not support **Increased Memory Limit**, remove that
-   capability. Without it, iOS can stop the app at a lower memory limit (secure-8192 needs
-   3 to 5 GB).
+1. Find your team ID: in Xcode, **Settings > Accounts**, select the Apple ID. The team ID is 10
+   characters (for example `ABCDE12345`).
+2. Write it to `app/ios/Flutter/Signing.xcconfig`. Git ignores this file, so the team ID stays
+   out of the repository:
+
+   ```sh
+   printf 'DEVELOPMENT_TEAM = ABCDE12345\nCODE_SIGN_STYLE = Automatic\n' \
+     > ~/Documents/zk/crisp-mobile/app/ios/Flutter/Signing.xcconfig
+   ```
+
+3. Do not set the team in the Xcode project: Xcode writes it into `project.pbxproj`, which is in
+   git.
+4. If the build says that the bundle identifier `com.theinterfold.crisp` is not available, add
+   `PRODUCT_BUNDLE_IDENTIFIER = com.<yourname>.crisp` to the same file.
+
+During the first build, macOS asks several times for the keychain password (code signing). Type
+your Mac login password and click **Always Allow**.
 
 ### Run the app
 
