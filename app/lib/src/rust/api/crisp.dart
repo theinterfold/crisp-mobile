@@ -7,7 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ProofMode`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `bench`
 
 /// Initialize the process-wide SRS with 2^21 + 1 points (what the fold and the secure circuits
 /// need). Barretenberg honors only the first initialization of a process, so this sizes it once for
@@ -103,26 +105,6 @@ Future<bool> verifyFoldProof({
   census: census,
   foldProof: foldProof,
   foldPublicInputs: foldPublicInputs,
-);
-
-/// End-to-end benchmark on a fresh random voter and a fresh committee key (`e3_id` is
-/// `(1 << 200) + 7`, the digest is `keccak256(ct_commitment || e3_id)` as in the SDK tests).
-///
-/// Runs prepare, sign, attach and prove `runs` times (the first run is cold: it computes the
-/// verification keys) and returns a JSON report with per-step and per-run timings, the thread
-/// count and the peak resident set size when available.
-Future<String> bench({
-  required Preset preset,
-  required Census census,
-  required ProofMode mode,
-  required int runs,
-  String? srsPath,
-}) => RustLib.instance.api.crateApiCrispBench(
-  preset: preset,
-  census: census,
-  mode: mode,
-  runs: runs,
-  srsPath: srsPath,
 );
 
 /// A fresh voter key from the OS random source. The app keeps `private_key` in the OS keystore.
@@ -559,9 +541,6 @@ class ProofEvent {
           stage == other.stage &&
           proof == other.proof;
 }
-
-/// What [`bench`] proves: the two base circuits, or the base circuits plus the fold.
-enum ProofMode { base, full }
 
 /// One step of [`prove_full_with_progress`], reported as it starts.
 enum ProofStage {

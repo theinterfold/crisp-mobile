@@ -1,12 +1,12 @@
-# Run the proving benchmark on a phone
+# Run the app and the proving benchmark on a phone
 
-There are two benchmarks. Both run the same Rust core (`rust/`), with the prover `noir_rs` over
-Barretenberg 6.0.0 and the verification keys precomputed in the binary.
+The app (`app/`) votes in CRISP rounds on Sepolia and in Aztec polls. It has no benchmark screen.
+To measure proving on a phone, use the command-line benchmark (`scripts/android-bench.sh`,
+Android only). It makes the same full ballot with the same Rust core (`rust/`, `noir_rs` over
+Barretenberg 6.0.0, verification keys precomputed in the binary), each case in its own process,
+and writes the JSON reports to `bench-results/<model>/`.
 
-- **App** (`app/`): the Flutter app. It makes a full CRISP ballot on the phone (encryption,
-  inputs, witnesses, proofs) and shows the time of each step and the peak memory.
-- **Command line** (`scripts/android-bench.sh`, Android only): the same full ballot without the
-  UI, each case in its own process. It writes the JSON reports to `bench-results/<model>/`.
+The iPhone results below were measured with the benchmark screen that earlier app versions had.
 
 ## Mac setup (one time)
 
@@ -33,11 +33,13 @@ Use the rustup `cargo` (`~/.cargo/bin`). The Homebrew `cargo` does not have the 
 
 ```sh
 cd ~/Documents/zk/crisp-mobile/app
+../scripts/build-web.sh          # the Aztec engine bundle; run it before every build
 flutter build apk --release --target-platform android-arm64
 $ANDROID_HOME/platform-tools/adb install -r build/app/outputs/flutter-apk/app-release.apk
 ```
 
-Open **CRISP** on the phone. The first run downloads the SRS (128 MiB), so use Wi-Fi.
+Open **CRISP** on the phone. The first vote or registration downloads the SRS (128 MiB), so use
+Wi-Fi.
 
 ### Command line
 
@@ -119,6 +121,7 @@ your Mac login password and click **Always Allow**.
 ```sh
 cd ~/Documents/zk/crisp-mobile/app
 flutter devices                  # find the iPhone id
+../scripts/build-web.sh          # the Aztec engine bundle; run it before every build
 flutter run --release -d <iphone-id>
 ```
 
@@ -128,10 +131,9 @@ select your Apple ID, and tap **Trust**.
 
 ## What to record
 
-In the app, tap **Copy full report** after each run. Send the JSON. It contains the phone OS,
-the thread count, the time of each step, and the peak memory.
-
-Run these cases, in this order:
+Run the command-line benchmark (`scripts/android-bench.sh`) and send the files in
+`bench-results/<model>/`. They contain the phone, the thread count, the time of each step and the
+peak memory for these cases:
 
 | Case | Parameter set | Census | Ballot | Used by |
 |---|---|---|---|---|

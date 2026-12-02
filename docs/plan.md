@@ -28,10 +28,10 @@ against the SDK. Dart holds UI, networking and storage.
 |---|---|
 | `rust/` `crisp_core` | `prepare_ballot`, `sign_ballot`, `attach_signature`, `prove_base`, `prove_full`, `prove_full_with_progress`, `verify_*`, `bench`, plus the Ethereum side: `encode_solidity_proof`, `ballot_digest`, `committee_key_commitment`, `ciphertext_commitment`, `preset_params`, `generate_voter_key`. 20 tests and 2 heavy ignored tests: witnesses, Merkle, signature, Solidity envelope, EIP-712 digest and commitments equal the SDK, viem and the live Sepolia contracts |
 | `circuits/` | Compiled circuits exported from `@crisp-e3/sdk` 0.29.0 (`scripts/export-circuits.mjs`) |
-| `app/` | Flutter app (Flutter 3.50). **Vote** tab: voter key in the OS keystore, round and eligibility from the server and Sepolia, committee key and census checked against Sepolia, native proving with progress, relay through the CRISP server, receipt and tally. **Benchmark** tab: the proving benchmark |
-| Sepolia | Two test rounds requested for the app (`docs/sepolia-voting.md`) |
-| Android | arm64, Android 11+ (API 30: the libc++ that Barretenberg's Android library needs) |
-| iOS | Project ready; needs Xcode to build (see `docs/run-on-phones.md`) |
+| `app/` | Flutter app (Flutter 3.50), two tabs. **Vote**: Sepolia CRISP rounds (voter key in the OS keystore, committee key and census checked against Sepolia, native proving, relay through the CRISP server, receipt and tally, all rounds). **Polls**: Aztec polls (ZKPassport registration, native proving through the Aztec engine, `docs/aztec-polls.md`). The proving benchmark is command-line only (`examples/bench.rs`, `scripts/android-bench.sh`) |
+| Sepolia | Three test rounds requested for the app; an iPhone 17 Pro cast a ballot in round 3 (`docs/sepolia-voting.md`) |
+| Android | arm64, Android 11+ (API 30: the libc++ that Barretenberg's Android library needs). Tested on the arm64 emulator only |
+| iOS | Runs on an iPhone 17 Pro (iOS 27.0.1), signed with a free Apple ID (`docs/run-on-phones.md`) |
 
 ## CRISP client features to port (from `@crisp-e3/sdk` 0.29.0 and the two apps)
 

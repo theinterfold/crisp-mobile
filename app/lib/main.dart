@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import 'src/aztec/aztec_config.dart';
 import 'src/aztec/aztec_polls.dart';
 import 'src/aztec/engine.dart';
-import 'src/bench_page.dart';
 import 'src/polls_page.dart';
 import 'src/rust/frb_generated.dart';
 import 'src/ui/theme.dart';
@@ -32,7 +31,7 @@ class CrispApp extends StatelessWidget {
       );
 }
 
-/// Three tabs: the CRISP round on Sepolia (vote), the Aztec polls, and the proving benchmark.
+/// Two tabs: the CRISP round on Sepolia (vote) and the Aztec polls.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -64,7 +63,6 @@ class _HomePageState extends State<HomePage> {
           body: IndexedStack(index: _tab, children: [
             const VotePage(),
             if (_pollsOpened) PollsPage(polls: _polls) else const SizedBox.shrink(),
-            const BenchPage(),
           ]),
           bottomNavigationBar: DecoratedBox(
             decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.stroke))),
@@ -77,7 +75,6 @@ class _HomePageState extends State<HomePage> {
               destinations: const [
                 NavigationDestination(icon: Icon(Icons.how_to_vote_outlined), selectedIcon: Icon(Icons.how_to_vote), label: 'Vote'),
                 NavigationDestination(icon: Icon(Icons.poll_outlined), selectedIcon: Icon(Icons.poll), label: 'Polls'),
-                NavigationDestination(icon: Icon(Icons.speed_outlined), selectedIcon: Icon(Icons.speed), label: 'Benchmark'),
               ],
             ),
           ),

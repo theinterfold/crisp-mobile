@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
 import 'aztec_config.dart';
 import 'loopback_server.dart';
@@ -82,6 +83,9 @@ class AztecEngine with WidgetsBindingObserver {
     final web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel('Engine', onMessageReceived: (message) => _fromPage(message.message));
+    // Testnet builds: Safari > Develop > <iPhone> shows the engine page and its worker console.
+    final platform = web.platform;
+    if (platform is WebKitWebViewController) await platform.setInspectable(true);
     await web.loadRequest(Uri.parse('http://127.0.0.1:${server.port}/index.html'));
     controller.value = web;
     await _pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));

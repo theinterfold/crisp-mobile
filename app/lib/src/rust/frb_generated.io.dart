@@ -112,9 +112,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ProofEvent dco_decode_proof_event(dynamic raw);
 
   @protected
-  ProofMode dco_decode_proof_mode(dynamic raw);
-
-  @protected
   ProofStage dco_decode_proof_stage(dynamic raw);
 
   @protected
@@ -232,9 +229,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ProofEvent sse_decode_proof_event(SseDeserializer deserializer);
-
-  @protected
-  ProofMode sse_decode_proof_mode(SseDeserializer deserializer);
 
   @protected
   ProofStage sse_decode_proof_stage(SseDeserializer deserializer);
@@ -385,9 +379,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_proof_event(ProofEvent self, SseSerializer serializer);
-
-  @protected
-  void sse_encode_proof_mode(ProofMode self, SseSerializer serializer);
 
   @protected
   void sse_encode_proof_stage(ProofStage self, SseSerializer serializer);

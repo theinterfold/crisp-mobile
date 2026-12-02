@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 785890989;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -73388756;
 
 // Section: executor
 
@@ -161,51 +161,6 @@ fn wire__crate__api__crisp__bbapi_call_impl(
                 transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
                     (move || {
                         let output_ok = crate::api::crisp::bbapi_call(api_input)?;
-                        std::result::Result::Ok(output_ok)
-                    })(),
-                )
-            }
-        },
-    )
-}
-fn wire__crate__api__crisp__bench_impl(
-    port_: flutter_rust_bridge::for_generated::MessagePort,
-    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
-    rust_vec_len_: i32,
-    data_len_: i32,
-) {
-    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
-        flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "bench",
-            port: Some(port_),
-            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
-        },
-        move || {
-            let message = unsafe {
-                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
-                    ptr_,
-                    rust_vec_len_,
-                    data_len_,
-                )
-            };
-            let mut deserializer =
-                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_preset = <crate::api::crisp::Preset>::sse_decode(&mut deserializer);
-            let api_census = <crate::api::crisp::Census>::sse_decode(&mut deserializer);
-            let api_mode = <crate::api::crisp::ProofMode>::sse_decode(&mut deserializer);
-            let api_runs = <u32>::sse_decode(&mut deserializer);
-            let api_srs_path = <Option<String>>::sse_decode(&mut deserializer);
-            deserializer.end();
-            move |context| {
-                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
-                    (move || {
-                        let output_ok = crate::api::crisp::bench(
-                            api_preset,
-                            api_census,
-                            api_mode,
-                            api_runs,
-                            api_srs_path,
-                        )?;
                         std::result::Result::Ok(output_ok)
                     })(),
                 )
@@ -1260,18 +1215,6 @@ impl SseDecode for crate::api::crisp::ProofEvent {
     }
 }
 
-impl SseDecode for crate::api::crisp::ProofMode {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut inner = <i32>::sse_decode(deserializer);
-        return match inner {
-            0 => crate::api::crisp::ProofMode::Base,
-            1 => crate::api::crisp::ProofMode::Full,
-            _ => unreachable!("Invalid variant for ProofMode: {}", inner),
-        };
-    }
-}
-
 impl SseDecode for crate::api::crisp::ProofStage {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1360,37 +1303,36 @@ fn pde_ffi_dispatcher_primary_impl(
         1 => wire__crate__api__crisp__attach_signature_impl(port, ptr, rust_vec_len, data_len),
         2 => wire__crate__api__crisp__ballot_digest_impl(port, ptr, rust_vec_len, data_len),
         3 => wire__crate__api__crisp__bbapi_call_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__crisp__bench_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__crisp__ciphertext_commitment_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__crisp__committee_key_commitment_impl(
+        4 => wire__crate__api__crisp__ciphertext_commitment_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__crisp__committee_key_commitment_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        7 => wire__crate__api__crisp__encode_solidity_proof_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__crisp__generate_bfv_keys_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__crisp__generate_voter_key_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__app__init_app_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__crisp__init_srs_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__crisp__keccak256_hex_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__crisp__mask_signature_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__crisp__prepare_ballot_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__crisp__preset_params_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__crisp__prove_base_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__crisp__prove_full_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__crisp__prove_full_with_progress_impl(
+        6 => wire__crate__api__crisp__encode_solidity_proof_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__crisp__generate_bfv_keys_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__crisp__generate_voter_key_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__app__init_app_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__crisp__init_srs_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__crisp__keccak256_hex_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__crisp__mask_signature_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__crisp__prepare_ballot_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__crisp__preset_params_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__crisp__prove_base_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__crisp__prove_full_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__crisp__prove_full_with_progress_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        19 => wire__crate__api__crisp__set_low_memory_mode_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__crisp__sign_ballot_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__crisp__timings_default_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__crisp__verify_base_proofs_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__crisp__verify_fold_proof_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__crisp__voter_address_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__crisp__set_low_memory_mode_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__crisp__sign_ballot_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__crisp__timings_default_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__crisp__verify_base_proofs_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__crisp__verify_fold_proof_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__crisp__voter_address_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1639,24 +1581,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::crisp::ProofEvent>
     for crate::api::crisp::ProofEvent
 {
     fn into_into_dart(self) -> crate::api::crisp::ProofEvent {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::crisp::ProofMode {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        match self {
-            Self::Base => 0.into_dart(),
-            Self::Full => 1.into_dart(),
-            _ => unreachable!(),
-        }
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::crisp::ProofMode {}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::crisp::ProofMode>
-    for crate::api::crisp::ProofMode
-{
-    fn into_into_dart(self) -> crate::api::crisp::ProofMode {
         self
     }
 }
@@ -1964,22 +1888,6 @@ impl SseEncode for crate::api::crisp::ProofEvent {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Option<crate::api::crisp::ProofStage>>::sse_encode(self.stage, serializer);
         <Option<crate::api::crisp::FullProof>>::sse_encode(self.proof, serializer);
-    }
-}
-
-impl SseEncode for crate::api::crisp::ProofMode {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(
-            match self {
-                crate::api::crisp::ProofMode::Base => 0,
-                crate::api::crisp::ProofMode::Full => 1,
-                _ => {
-                    unimplemented!("");
-                }
-            },
-            serializer,
-        );
     }
 }
 

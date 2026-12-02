@@ -209,9 +209,10 @@ pub fn verify_fold_proof(
 /// End-to-end benchmark on a fresh random voter and a fresh committee key (`e3_id` is
 /// `(1 << 200) + 7`, the digest is `keccak256(ct_commitment || e3_id)` as in the SDK tests).
 ///
-/// Runs prepare, sign, attach and prove `runs` times (the first run is cold: it computes the
-/// verification keys) and returns a JSON report with per-step and per-run timings, the thread
-/// count and the peak resident set size when available.
+/// Runs prepare, sign, attach and prove `runs` times (the first run is cold) and returns a JSON
+/// report with per-step and per-run timings, the thread count and the peak resident set size when
+/// available. Used by `examples/bench.rs` and `scripts/android-bench.sh`; not part of the app.
+#[flutter_rust_bridge::frb(ignore)]
 pub fn bench(
     preset: Preset,
     census: Census,
