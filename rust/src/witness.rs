@@ -2,6 +2,9 @@
 //! witness stack Barretenberg takes.
 
 use anyhow::{anyhow, Context, Result};
+use bn254_blackbox_solver::Bn254BlackBoxSolver;
+use nargo::foreign_calls::default::DefaultForeignCallBuilder;
+use nargo::ops::execute_program;
 use noir_rs::acir::native_types::{Witness, WitnessStack};
 use noir_rs::{AcirField, FieldElement};
 use noirc_abi::input_parser::Format;
@@ -27,7 +30,9 @@ pub(crate) fn solve(circuit: &Circuit, inputs_json: &str) -> Result<WitnessStack
         .map_err(|e| anyhow!("encoding circuit inputs: {e}"))?;
     drop(input_map);
 
-    noir_rs::execute::execute(&circuit.bytecode, initial).map_err(|e| anyhow!("executing circuit: {e}"))
+    let solver = Bn254BlackBoxSolver::default();
+    let mut foreign_calls = DefaultForeignCallBuilder::default().build();
+    execute_program(&circuit.program, initial, &solver, &mut foreign_calls).map_err(|e| anyhow!("executing circuit: {e}"))
 }
 
 /// [`solve`] and serialize the witness stack the way Barretenberg takes it.

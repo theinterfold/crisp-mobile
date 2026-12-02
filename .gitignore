@@ -2,3 +2,4 @@ node_modules
 /rust/target/
 *.vk
 srs-g1.dat
+/bench-results/

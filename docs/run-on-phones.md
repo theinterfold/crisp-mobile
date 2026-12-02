@@ -1,13 +1,12 @@
 # Run the proving benchmark on a phone
 
-There are two benchmarks:
+There are two benchmarks. Both run the same Rust core (`rust/`), with the prover `noir_rs` over
+Barretenberg 6.0.0 and the verification keys precomputed in the binary.
 
-- **App** (`crisp-mobile/app`): the Flutter app. It makes a full CRISP ballot on the phone
-  (encryption, inputs, witnesses, proofs) and shows the time of each step and the peak memory.
-- **Command line** (`crisp-mobile-bench`, Android only): one binary that proves saved
-  witnesses, one circuit per process. Use it to measure the memory of each circuit alone.
-
-Both use the same prover: `noir_rs` over Barretenberg 6.0.0.
+- **App** (`app/`): the Flutter app. It makes a full CRISP ballot on the phone (encryption,
+  inputs, witnesses, proofs) and shows the time of each step and the peak memory.
+- **Command line** (`scripts/android-bench.sh`, Android only): the same full ballot without the
+  UI, each case in its own process. It writes the JSON reports to `bench-results/<model>/`.
 
 ## Mac setup (one time)
 
@@ -43,15 +42,14 @@ Open **CRISP** on the phone. The first run downloads the SRS (128 MiB), so use W
 ### Command line
 
 ```sh
-cd ~/Documents/zk/crisp-mobile-bench
-scripts/build-android-bench.sh
-scripts/android-bench.sh            # poll ballot, then governance ballot
-scripts/android-bench.sh poll       # insecure-64 only (fast)
+cd ~/Documents/zk/crisp-mobile
+scripts/android-bench.sh            # all three cases (about 2 minutes)
+scripts/android-bench.sh poll       # insecure-64 only
 scripts/android-bench.sh governance # secure-8192 only
 ```
 
-The script prints the phone model, RAM, the time and the peak memory of each circuit. If a
-circuit stops with `Killed` or `signal 9`, the phone did not have sufficient memory.
+The script prints the phone model, its RAM, and the time and peak memory of each case. If a case
+prints `failed`, the phone probably did not have sufficient memory.
 
 ### No phone: arm64 emulator
 
@@ -64,12 +62,10 @@ echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n crisp3
 $ANDROID_HOME/emulator/emulator -avd crisp34 &
 ```
 
-The default emulator RAM (about 2 GB) is sufficient for insecure-64 only. For secure-8192, set
-`hw.ramSize=8192` in `~/.android/avd/crisp34.avd/config.ini` before you start the emulator.
-
-Then use the `adb install` and `scripts/android-bench.sh` commands above.
-On this Mac (4 emulated cores), the app proved the insecure-64 poll ballot in 3.2 s (warm run).
-secure-8192 has not run on any Android device or emulator yet.
+Then use the `adb install` and `scripts/android-bench.sh` commands above. To test a smaller
+phone, change `hw.ramSize` in `~/.android/avd/crisp34.avd/config.ini` and restart the emulator.
+The emulator runs on the Mac's cores, so its times depend on what else the Mac is doing. Its
+memory figures are reliable.
 
 ## iPhone
 
@@ -128,11 +124,20 @@ Run these cases, in this order:
 | 2 | insecure-64 | Merkle | Base + fold | testnet rounds on Ethereum |
 | 3 | secure-8192 | On-chain | Base + fold | governance (mainnet) |
 
-Case 3 can fail because of memory. If it fails, record that it failed and the phone RAM.
+## Results so far (no phone yet)
 
-## Reference: Mac (M-series, 30 threads)
+Arm64 Android 14 emulator, 8 cores, warm runs, 2 December 2026:
 
-| Case | Total, warm run | Peak memory |
-|---|---|---|
-| insecure-64 Merkle base | 0.8 s | about 1 GB (process) |
-| secure-8192 on-chain full | 47 s (cold 60 s, VKs computed in the run) | 4.8 GB |
+| Case | Emulator RAM | Total | Peak memory |
+|---|---|---|---|
+| insecure-64 Merkle base | 8 GB | 0.5 s | 0.63 GiB |
+| insecure-64 Merkle full | 8 GB | 4.3 s | 1.8 GiB |
+| secure-8192 on-chain full | 8 GB | 16 s (app) | 3.41 GiB (app) |
+| secure-8192 on-chain full | 6 GB | 20 s (command line) | 3.36 GiB (app) |
+| secure-8192 on-chain full | 4 GB | 20 s (app) | 2.93 GiB (app) |
+
+With less RAM, Barretenberg's peak goes down and the time goes up a little. Nothing was stopped
+for memory, even at 4 GB.
+
+Mac (M-series, 30 threads, other jobs running): insecure-64 Merkle base 1.1 s, peak 1.05 GB;
+secure-8192 on-chain full 12 to 24 s, peak 5.4 GB.

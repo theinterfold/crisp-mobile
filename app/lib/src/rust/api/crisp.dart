@@ -388,15 +388,12 @@ class ProofArtifacts {
 /// What [`bench`] proves: the two base circuits, or the base circuits plus the fold.
 enum ProofMode { base, full }
 
-/// Wall-clock time of each step in milliseconds. Steps that did not run are zero; a verification
-/// key already in the process cache costs zero.
+/// Wall-clock time of each step in milliseconds. Steps that did not run are zero. Verification keys
+/// are precomputed and embedded, so no step computes one.
 class Timings {
   final BigInt witnessEncryptionMs;
   final BigInt witnessBallotMs;
   final BigInt witnessFoldMs;
-  final BigInt vkEncryptionMs;
-  final BigInt vkBallotMs;
-  final BigInt vkFoldMs;
   final BigInt proveEncryptionMs;
   final BigInt proveBallotMs;
   final BigInt proveFoldMs;
@@ -406,9 +403,6 @@ class Timings {
     required this.witnessEncryptionMs,
     required this.witnessBallotMs,
     required this.witnessFoldMs,
-    required this.vkEncryptionMs,
-    required this.vkBallotMs,
-    required this.vkFoldMs,
     required this.proveEncryptionMs,
     required this.proveBallotMs,
     required this.proveFoldMs,
@@ -423,9 +417,6 @@ class Timings {
       witnessEncryptionMs.hashCode ^
       witnessBallotMs.hashCode ^
       witnessFoldMs.hashCode ^
-      vkEncryptionMs.hashCode ^
-      vkBallotMs.hashCode ^
-      vkFoldMs.hashCode ^
       proveEncryptionMs.hashCode ^
       proveBallotMs.hashCode ^
       proveFoldMs.hashCode ^
@@ -439,9 +430,6 @@ class Timings {
           witnessEncryptionMs == other.witnessEncryptionMs &&
           witnessBallotMs == other.witnessBallotMs &&
           witnessFoldMs == other.witnessFoldMs &&
-          vkEncryptionMs == other.vkEncryptionMs &&
-          vkBallotMs == other.vkBallotMs &&
-          vkFoldMs == other.vkFoldMs &&
           proveEncryptionMs == other.proveEncryptionMs &&
           proveBallotMs == other.proveBallotMs &&
           proveFoldMs == other.proveFoldMs &&

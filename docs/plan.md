@@ -47,22 +47,33 @@ against the SDK. Dart holds UI, networking and storage.
 | Results | `decodeTally`, `getRoundResult` | Dart | |
 | Wallet / slot key | wagmi (web) | Dart | WalletConnect / embedded key; key storage in the OS keystore |
 | Aztec path (poll app): PXE, account, `cast`, staging pass, register | `@crisp-e3/aztec`, aztec.js | **open** | no Dart or Rust Aztec client exists |
-| ZKPassport registration | ZKPassport app + `@zkpassport/*` | phase 2 | their mobile app (Expo, Apache 2.0) has native NFC + proving modules; Rust prover is the same (`noir_rs`) |
+| ZKPassport registration | ZKPassport app + `@zkpassport/sdk` (`lib/zkpassport.ts`, `PassportStep.tsx`) | Dart (request URL, bridge) | see decision 5 |
 
 ## Decisions and risks
 
-1. **Memory (blocker for secure-8192 on phones).** Proving one secure-8192 circuit peaks at
-   3.3 to 4.7 GB on a Mac (encryption 4.7, ballot 3.9, fold 3.3), with precomputed verification
-   keys. Barretenberg's low-memory mode did not lower it. Measure on phones first; insecure-64
-   stays under 0.5 GB per circuit.
+1. **Memory: not a blocker (emulator).** A full secure-8192 ballot peaks at 3.4 GiB in the app on
+   an 8-core arm64 emulator with 8 GB RAM, and at 2.9 GiB with 4 GB RAM; nothing was stopped for
+   memory. The Mac peaks higher (5.4 GB) because Barretenberg uses 30 threads there. Confirm on
+   real phones (`docs/run-on-phones.md`).
 2. **Aztec.** The poll app casts ballots on Aztec, and every Aztec transaction needs the PXE
    (private execution, kernel proofs). There is no native client. Options: a JavaScript engine in
    the app running aztec.js with native proving through Rust, or Aztec-free rounds on Ethereum
-   first. Start with Ethereum rounds (governance path); decide Aztec after the phone numbers.
-3. **Witness time.** Native witness generation takes 2 to 7 s per secure-8192 circuit because
-   `noir_rs::execute` re-parses the bytecode each call. Cache the parsed program (`nargo` direct).
-4. **Verification keys.** Ship precomputed keys per circuit (computing them takes 3 to 5 s each
-   for secure-8192).
+   first.
+3. **Witness time: done.** Each circuit's program is parsed once (`nargo::ops::execute_program`
+   on a cached `Program`). Secure-8192 witnesses now take 1.5 s (encryption) and 0.9 s (ballot)
+   on the emulator.
+4. **Verification keys: done.** The 8 keys are in `circuits/**/*.vk.json`, embedded in the
+   binary. The ignored test `vk_files_match_circuits` checks them, and `UPDATE_VKS=1`
+   regenerates them after a circuit export.
+5. **ZKPassport.** The web poll app asks the official ZKPassport app for an `outer_count_N` proof
+   (age, nationality, bound to the voter's Aztec address), receives it over ZKPassport's encrypted
+   WebSocket bridge, and registers it on Aztec. The Flutter app can do the same: open the request
+   URL (universal link to the ZKPassport app, with a return link) and implement the bridge's
+   receiving side in Dart (secp256k1 ECDH, AES-GCM, JSON-RPC over `wss://bridge.zkpassport.id`).
+   There is no official native SDK, so this follows the open-source `@zkpassport/sdk` and
+   `@obsidion/bridge`. Reading the passport and proving inside our own app is not possible:
+   the verifier accepts face-match proofs only from the official app. Registration still needs
+   Aztec (decision 2).
 
 ## Next slice (after the phone benchmark)
 

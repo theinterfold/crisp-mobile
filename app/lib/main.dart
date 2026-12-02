@@ -182,7 +182,7 @@ class _BenchPageState extends State<BenchPage> {
       for (final circuit in ['encryption', 'ballot', 'fold']) {
         final prove = steps['prove_${circuit}_ms'];
         if (prove == null || prove == 0) continue;
-        parts.add('$circuit: witness ${s(steps['witness_${circuit}_ms'])}, vk ${s(steps['vk_${circuit}_ms'])}, prove ${s(prove)}');
+        parts.add('$circuit: witness ${s(steps['witness_${circuit}_ms'])}, prove ${s(prove)}');
       }
       lines.add('run ${run['run']}${run['cold'] == true ? ' (cold)' : ''}: total ${s(run['total_ms'])}');
       lines.addAll(parts.map((p) => '  $p'));

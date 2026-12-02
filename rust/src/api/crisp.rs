@@ -96,16 +96,13 @@ pub struct ProofArtifacts {
     pub vk_hash: String,
 }
 
-/// Wall-clock time of each step in milliseconds. Steps that did not run are zero; a verification
-/// key already in the process cache costs zero.
+/// Wall-clock time of each step in milliseconds. Steps that did not run are zero. Verification keys
+/// are precomputed and embedded, so no step computes one.
 #[derive(Clone, Debug, Default)]
 pub struct Timings {
     pub witness_encryption_ms: u64,
     pub witness_ballot_ms: u64,
     pub witness_fold_ms: u64,
-    pub vk_encryption_ms: u64,
-    pub vk_ballot_ms: u64,
-    pub vk_fold_ms: u64,
     pub prove_encryption_ms: u64,
     pub prove_ballot_ms: u64,
     pub prove_fold_ms: u64,

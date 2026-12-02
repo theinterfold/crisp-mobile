@@ -14,8 +14,11 @@ flutter_rust_bridge = "=2.13.0"
 # Prover: noir_rs over Barretenberg 6.0.0 (the bb.js version @crisp-e3/sdk 0.29.0 proves with).
 noir_rs = { git = "https://github.com/madztheo/noir_rs.git", rev = "239f121563b8f2307ade5f890913105711596147", features = ["barretenberg"] }
 barretenberg-rs = { version = "=6.0.0", default-features = false, features = ["ffi"] }
-# Same Noir rev as noir_rs, so the acvm `FieldElement` types unify.
+# Same Noir rev as noir_rs, so the acvm `FieldElement` types unify. `nargo` and the solver run the
+# ACVM on a program parsed once per circuit (noir_rs's `execute` re-parses the bytecode each call).
 noirc_abi = { git = "https://github.com/noir-lang/noir.git", rev = "v1.0.0", features = ["bn254"] }
+nargo = { git = "https://github.com/noir-lang/noir.git", rev = "v1.0.0" }
+bn254_blackbox_solver = { git = "https://github.com/noir-lang/noir.git", rev = "v1.0.0" }
 # BFV encryption and circuit-input generation (CRISP main at @crisp-e3/sdk 0.29.0).
 zk-inputs = { git = "https://github.com/theinterfold/CRISP", rev = "24e2a25" }
 

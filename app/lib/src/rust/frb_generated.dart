@@ -802,19 +802,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Timings dco_decode_timings(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return Timings(
       witnessEncryptionMs: dco_decode_u_64(arr[0]),
       witnessBallotMs: dco_decode_u_64(arr[1]),
       witnessFoldMs: dco_decode_u_64(arr[2]),
-      vkEncryptionMs: dco_decode_u_64(arr[3]),
-      vkBallotMs: dco_decode_u_64(arr[4]),
-      vkFoldMs: dco_decode_u_64(arr[5]),
-      proveEncryptionMs: dco_decode_u_64(arr[6]),
-      proveBallotMs: dco_decode_u_64(arr[7]),
-      proveFoldMs: dco_decode_u_64(arr[8]),
-      totalMs: dco_decode_u_64(arr[9]),
+      proveEncryptionMs: dco_decode_u_64(arr[3]),
+      proveBallotMs: dco_decode_u_64(arr[4]),
+      proveFoldMs: dco_decode_u_64(arr[5]),
+      totalMs: dco_decode_u_64(arr[6]),
     );
   }
 
@@ -1086,9 +1083,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_witnessEncryptionMs = sse_decode_u_64(deserializer);
     var var_witnessBallotMs = sse_decode_u_64(deserializer);
     var var_witnessFoldMs = sse_decode_u_64(deserializer);
-    var var_vkEncryptionMs = sse_decode_u_64(deserializer);
-    var var_vkBallotMs = sse_decode_u_64(deserializer);
-    var var_vkFoldMs = sse_decode_u_64(deserializer);
     var var_proveEncryptionMs = sse_decode_u_64(deserializer);
     var var_proveBallotMs = sse_decode_u_64(deserializer);
     var var_proveFoldMs = sse_decode_u_64(deserializer);
@@ -1097,9 +1091,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       witnessEncryptionMs: var_witnessEncryptionMs,
       witnessBallotMs: var_witnessBallotMs,
       witnessFoldMs: var_witnessFoldMs,
-      vkEncryptionMs: var_vkEncryptionMs,
-      vkBallotMs: var_vkBallotMs,
-      vkFoldMs: var_vkFoldMs,
       proveEncryptionMs: var_proveEncryptionMs,
       proveBallotMs: var_proveBallotMs,
       proveFoldMs: var_proveFoldMs,
@@ -1347,9 +1338,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.witnessEncryptionMs, serializer);
     sse_encode_u_64(self.witnessBallotMs, serializer);
     sse_encode_u_64(self.witnessFoldMs, serializer);
-    sse_encode_u_64(self.vkEncryptionMs, serializer);
-    sse_encode_u_64(self.vkBallotMs, serializer);
-    sse_encode_u_64(self.vkFoldMs, serializer);
     sse_encode_u_64(self.proveEncryptionMs, serializer);
     sse_encode_u_64(self.proveBallotMs, serializer);
     sse_encode_u_64(self.proveFoldMs, serializer);

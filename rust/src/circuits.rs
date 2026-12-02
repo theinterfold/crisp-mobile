@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{anyhow, Context, Result};
+use noir_rs::acir::circuit::Program;
+use noir_rs::FieldElement;
 use noirc_abi::Abi;
 use serde::Deserialize;
 
@@ -85,6 +87,37 @@ impl CircuitKey {
         }
     }
 
+    /// The artifact path under `circuits/`, without the extension. The verification key is
+    /// `<stem>.vk.json` next to it.
+    #[cfg(test)]
+    pub fn stem(self) -> &'static str {
+        match (self.kind, self.preset, self.census) {
+            (Kind::Fold, _, Census::Merkle) => "fold",
+            (Kind::Fold, _, Census::Onchain) => "fold_onchain",
+            (Kind::Encryption, Preset::Insecure64, _) => "insecure-64/user_data_encryption",
+            (Kind::Encryption, Preset::Secure8192, _) => "secure-8192/user_data_encryption",
+            (Kind::Ballot, Preset::Insecure64, Census::Merkle) => "insecure-64/crisp",
+            (Kind::Ballot, Preset::Insecure64, Census::Onchain) => "insecure-64/crisp_onchain",
+            (Kind::Ballot, Preset::Secure8192, Census::Merkle) => "secure-8192/crisp",
+            (Kind::Ballot, Preset::Secure8192, Census::Onchain) => "secure-8192/crisp_onchain",
+        }
+    }
+
+    /// Every circuit the app proves.
+    #[cfg(test)]
+    pub fn all() -> [Self; 8] {
+        [
+            Self::encryption(Preset::Insecure64),
+            Self::encryption(Preset::Secure8192),
+            Self::ballot(Preset::Insecure64, Census::Merkle),
+            Self::ballot(Preset::Insecure64, Census::Onchain),
+            Self::ballot(Preset::Secure8192, Census::Merkle),
+            Self::ballot(Preset::Secure8192, Census::Onchain),
+            Self::fold(Census::Merkle),
+            Self::fold(Census::Onchain),
+        ]
+    }
+
     fn source(self) -> &'static str {
         match (self.kind, self.preset, self.census) {
             (Kind::Fold, _, Census::Merkle) => FOLD,
@@ -99,6 +132,20 @@ impl CircuitKey {
     }
 }
 
+/// The precomputed verification key of `key` (`circuits/<stem>.vk.json`).
+pub(crate) fn embedded_vk(key: CircuitKey) -> &'static str {
+    match (key.kind, key.preset, key.census) {
+        (Kind::Fold, _, Census::Merkle) => include_str!("../../circuits/fold.vk.json"),
+        (Kind::Fold, _, Census::Onchain) => include_str!("../../circuits/fold_onchain.vk.json"),
+        (Kind::Encryption, Preset::Insecure64, _) => include_str!("../../circuits/insecure-64/user_data_encryption.vk.json"),
+        (Kind::Encryption, Preset::Secure8192, _) => include_str!("../../circuits/secure-8192/user_data_encryption.vk.json"),
+        (Kind::Ballot, Preset::Insecure64, Census::Merkle) => include_str!("../../circuits/insecure-64/crisp.vk.json"),
+        (Kind::Ballot, Preset::Insecure64, Census::Onchain) => include_str!("../../circuits/insecure-64/crisp_onchain.vk.json"),
+        (Kind::Ballot, Preset::Secure8192, Census::Merkle) => include_str!("../../circuits/secure-8192/crisp.vk.json"),
+        (Kind::Ballot, Preset::Secure8192, Census::Onchain) => include_str!("../../circuits/secure-8192/crisp_onchain.vk.json"),
+    }
+}
+
 fn settings(oracle_hash_type: &str, disable_zk: bool) -> barretenberg_rs::generated_types::ProofSystemSettings {
     barretenberg_rs::generated_types::ProofSystemSettings {
         ipa_accumulation: false,
@@ -109,8 +156,8 @@ fn settings(oracle_hash_type: &str, disable_zk: bool) -> barretenberg_rs::genera
 }
 
 pub(crate) struct Circuit {
-    /// Base64 of the gzipped ACIR, as noir_rs's `execute` takes it.
-    pub bytecode: String,
+    /// The parsed program the ACVM executes.
+    pub program: Program<FieldElement>,
     /// The uncompressed ACIR Barretenberg takes.
     pub acir: Vec<u8>,
     pub abi: Abi,
@@ -126,8 +173,9 @@ fn parse(key: CircuitKey) -> Result<Circuit> {
     let artifact: Artifact = serde_json::from_str(key.source())
         .with_context(|| format!("parsing the {} circuit artifact", key.label()))?;
     let acir = noir_rs::circuit::get_acir_buffer_uncompressed(&artifact.bytecode).map_err(|e| anyhow!(e))?;
+    let program = noir_rs::circuit::get_program(&artifact.bytecode).map_err(|e| anyhow!(e))?;
 
-    Ok(Circuit { bytecode: artifact.bytecode, acir, abi: artifact.abi })
+    Ok(Circuit { program, acir, abi: artifact.abi })
 }
 
 /// The parsed circuit, loaded on first use and kept for the life of the process.

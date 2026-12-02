@@ -6,7 +6,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
-use noir_rs::barretenberg::api::{self, circuit_compute_vk, circuit_prove, circuit_verify};
+use noir_rs::barretenberg::api::{self, circuit_prove, circuit_verify};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::api::crisp::{BaseProofs, Census, FullProof, Preset, ProofArtifacts, Timings};
@@ -59,56 +60,71 @@ fn unhex(value: &str) -> Result<Vec<u8>> {
     hex::decode(value.strip_prefix("0x").unwrap_or(value)).with_context(|| format!("invalid hex {value:?}"))
 }
 
+/// A verification key as `circuits/<stem>.vk.json` stores it: the bytes Barretenberg takes, the
+/// fields the fold circuit takes, and the key hash.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct VkFile {
+    pub bytes: String,
+    pub fields: Vec<String>,
+    pub hash: String,
+}
+
 struct Vk {
     bytes: Vec<u8>,
     fields: Vec<String>,
     hash: String,
 }
 
-/// The verification key of `key`, computed once per process. The second value is the time spent
-/// computing it, zero on a cache hit.
-fn verification_key(key: CircuitKey) -> Result<(Arc<Vk>, u64)> {
+/// Computes the verification key of `key` with Barretenberg. For secure-8192 this takes 3 to 5 s
+/// and gigabytes of memory, so the app ships the keys precomputed; the `vk_files_match_circuits`
+/// test checks them and regenerates them with this.
+#[cfg(test)]
+pub(crate) fn compute_vk(key: CircuitKey) -> Result<VkFile> {
+    use noir_rs::barretenberg::api::circuit_compute_vk;
+
+    ensure_srs()?;
+    let circuit = circuits::load(key)?;
+    let _guard = bb_lock();
+    let response = circuit_compute_vk(&circuit.acir, &key.settings()).map_err(|e| anyhow!(e))?;
+
+    Ok(VkFile {
+        bytes: hex32(&response.bytes),
+        fields: response.fields.iter().map(|f| hex32(f)).collect(),
+        hash: hex32(&response.hash),
+    })
+}
+
+/// The verification key of `key`, parsed from the embedded file once per process.
+fn verification_key(key: CircuitKey) -> Result<Arc<Vk>> {
     static CACHE: LazyLock<Mutex<HashMap<CircuitKey, Arc<Vk>>>> = LazyLock::new(Default::default);
 
     if let Some(vk) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return Ok((vk.clone(), 0));
+        return Ok(vk.clone());
     }
-    ensure_srs()?;
-    let circuit = circuits::load(key)?;
-    let start = Instant::now();
-    let response = {
-        let _guard = bb_lock();
-        circuit_compute_vk(&circuit.acir, &key.settings()).map_err(|e| anyhow!(e))?
-    };
-    let elapsed = ms(start);
-    let vk = Arc::new(Vk {
-        bytes: response.bytes,
-        fields: response.fields.iter().map(|f| hex32(f)).collect(),
-        hash: hex32(&response.hash),
-    });
+    let file: VkFile = serde_json::from_str(circuits::embedded_vk(key))
+        .with_context(|| format!("parsing the {} verification key", key.label()))?;
+    let vk = Arc::new(Vk { bytes: unhex(&file.bytes)?, fields: file.fields, hash: file.hash });
     CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, vk.clone());
 
-    Ok((vk, elapsed))
+    Ok(vk)
 }
 
 struct Step {
     artifacts: ProofArtifacts,
     returns: Vec<String>,
     witness_ms: u64,
-    vk_ms: u64,
     prove_ms: u64,
 }
 
 /// Solve and prove one circuit.
 fn run_circuit(key: CircuitKey, inputs_json: &str, want_returns: bool) -> Result<Step> {
     let circuit = circuits::load(key)?;
+    let vk = verification_key(key)?;
 
     let start = Instant::now();
     let solved = witness::generate(&circuit, inputs_json, want_returns)
         .with_context(|| format!("{} witness", key.label()))?;
     let witness_ms = ms(start);
-
-    let (vk, vk_ms) = verification_key(key)?;
 
     let start = Instant::now();
     let response = {
@@ -127,7 +143,7 @@ fn run_circuit(key: CircuitKey, inputs_json: &str, want_returns: bool) -> Result
         vk_hash: vk.hash.clone(),
     };
 
-    Ok(Step { artifacts, returns: solved.returns, witness_ms, vk_ms, prove_ms })
+    Ok(Step { artifacts, returns: solved.returns, witness_ms, prove_ms })
 }
 
 struct Base {
@@ -147,8 +163,6 @@ fn base_timings(base: &Base) -> Timings {
     Timings {
         witness_encryption_ms: base.encryption.witness_ms,
         witness_ballot_ms: base.ballot.witness_ms,
-        vk_encryption_ms: base.encryption.vk_ms,
-        vk_ballot_ms: base.ballot.vk_ms,
         prove_encryption_ms: base.encryption.prove_ms,
         prove_ballot_ms: base.ballot.prove_ms,
         ..Timings::default()
@@ -209,7 +223,6 @@ pub(crate) fn prove_full(preset: Preset, census: Census, inputs_json: &str) -> R
     let fold_json = fold_inputs(census, inputs_json, &base)?;
     let fold = run_circuit(CircuitKey::fold(census), &fold_json, false)?;
     timings.witness_fold_ms = fold.witness_ms;
-    timings.vk_fold_ms = fold.vk_ms;
     timings.prove_fold_ms = fold.prove_ms;
     timings.total_ms = ms(start);
 
@@ -223,7 +236,7 @@ pub(crate) fn prove_full(preset: Preset, census: Census, inputs_json: &str) -> R
 }
 
 fn verify_with(key: CircuitKey, public_inputs: &[String], proof_fields: &[String]) -> Result<bool> {
-    let (vk, _) = verification_key(key)?;
+    let vk = verification_key(key)?;
     let public_inputs = public_inputs.iter().map(|f| unhex(f)).collect::<Result<Vec<_>>>()?;
     let proof = proof_fields.iter().map(|f| unhex(f)).collect::<Result<Vec<_>>>()?;
     let _guard = bb_lock();

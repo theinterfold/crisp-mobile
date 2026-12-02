@@ -820,9 +820,6 @@ impl SseDecode for crate::api::crisp::Timings {
         let mut var_witnessEncryptionMs = <u64>::sse_decode(deserializer);
         let mut var_witnessBallotMs = <u64>::sse_decode(deserializer);
         let mut var_witnessFoldMs = <u64>::sse_decode(deserializer);
-        let mut var_vkEncryptionMs = <u64>::sse_decode(deserializer);
-        let mut var_vkBallotMs = <u64>::sse_decode(deserializer);
-        let mut var_vkFoldMs = <u64>::sse_decode(deserializer);
         let mut var_proveEncryptionMs = <u64>::sse_decode(deserializer);
         let mut var_proveBallotMs = <u64>::sse_decode(deserializer);
         let mut var_proveFoldMs = <u64>::sse_decode(deserializer);
@@ -831,9 +828,6 @@ impl SseDecode for crate::api::crisp::Timings {
             witness_encryption_ms: var_witnessEncryptionMs,
             witness_ballot_ms: var_witnessBallotMs,
             witness_fold_ms: var_witnessFoldMs,
-            vk_encryption_ms: var_vkEncryptionMs,
-            vk_ballot_ms: var_vkBallotMs,
-            vk_fold_ms: var_vkFoldMs,
             prove_encryption_ms: var_proveEncryptionMs,
             prove_ballot_ms: var_proveBallotMs,
             prove_fold_ms: var_proveFoldMs,
@@ -1103,9 +1097,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::crisp::Timings {
             self.witness_encryption_ms.into_into_dart().into_dart(),
             self.witness_ballot_ms.into_into_dart().into_dart(),
             self.witness_fold_ms.into_into_dart().into_dart(),
-            self.vk_encryption_ms.into_into_dart().into_dart(),
-            self.vk_ballot_ms.into_into_dart().into_dart(),
-            self.vk_fold_ms.into_into_dart().into_dart(),
             self.prove_encryption_ms.into_into_dart().into_dart(),
             self.prove_ballot_ms.into_into_dart().into_dart(),
             self.prove_fold_ms.into_into_dart().into_dart(),
@@ -1331,9 +1322,6 @@ impl SseEncode for crate::api::crisp::Timings {
         <u64>::sse_encode(self.witness_encryption_ms, serializer);
         <u64>::sse_encode(self.witness_ballot_ms, serializer);
         <u64>::sse_encode(self.witness_fold_ms, serializer);
-        <u64>::sse_encode(self.vk_encryption_ms, serializer);
-        <u64>::sse_encode(self.vk_ballot_ms, serializer);
-        <u64>::sse_encode(self.vk_fold_ms, serializer);
         <u64>::sse_encode(self.prove_encryption_ms, serializer);
         <u64>::sse_encode(self.prove_ballot_ms, serializer);
         <u64>::sse_encode(self.prove_fold_ms, serializer);

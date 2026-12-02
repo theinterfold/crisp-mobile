@@ -434,8 +434,28 @@ fn bench_reports_every_step() {
     assert_eq!(report["results"][0]["cold"], true);
     assert!(report["threads"].as_u64().unwrap() >= 1);
     assert!(report["results"][0]["steps"]["prove_ballot_ms"].as_u64().is_some());
-    // The second run reuses the verification keys.
-    assert_eq!(report["results"][1]["steps"]["vk_ballot_ms"], 0);
+}
+
+/// The embedded verification keys equal what Barretenberg computes from the embedded circuits.
+/// After exporting new circuits, regenerate them with
+/// `UPDATE_VKS=1 cargo test --release vk_files_match_circuits -- --include-ignored`.
+/// Heavy (computes 8 keys, several GiB): `cargo test --release -- --ignored`.
+#[test]
+#[ignore]
+fn vk_files_match_circuits() {
+    init();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../circuits");
+    let update = std::env::var_os("UPDATE_VKS").is_some();
+    for key in CircuitKey::all() {
+        let computed = crate::prover::compute_vk(key).unwrap();
+        let path = dir.join(format!("{}.vk.json", key.stem()));
+        if update {
+            std::fs::write(&path, serde_json::to_string_pretty(&computed).unwrap() + "\n").unwrap();
+            continue;
+        }
+        let stored: crate::prover::VkFile = serde_json::from_str(circuits::embedded_vk(key)).unwrap();
+        assert_eq!(stored, computed, "{} is stale: regenerate it", path.display());
+    }
 }
 
 /// Heavy (several GiB, about a minute): `cargo test --release -- --ignored`.
