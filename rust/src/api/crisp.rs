@@ -341,3 +341,15 @@ pub fn committee_key_commitment(preset: Preset, public_key: Vec<u8>) -> Result<S
 pub fn ciphertext_commitment(preset: Preset, ciphertext: Vec<u8>) -> Result<String> {
     crate::prepare::ciphertext_commitment(preset, &ciphertext)
 }
+
+/// One msgpack command for Barretenberg (`bbapi`): `[[command_name, args]]` in, the msgpack response out. The Aztec engine in the
+/// WebView sends the bytes bb.js would give its WASM module, so ClientIVC proofs of Aztec transactions run on this native copy of
+/// Barretenberg. Call [`init_srs`] first: the engine sends no BN254 SRS of its own.
+pub fn bbapi_call(input: Vec<u8>) -> Result<Vec<u8>> {
+    crate::bbapi::call(input)
+}
+
+/// `keccak256` of `data`, `0x` + 64 hex digits: the hash an Aztec `cast` and the server's attestation carry for a ciphertext.
+pub fn keccak256_hex(data: Vec<u8>) -> String {
+    format!("0x{}", hex::encode(crate::signing::keccak256(&data)))
+}

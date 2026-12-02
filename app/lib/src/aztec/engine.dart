@@ -1,0 +1,269 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import 'aztec_config.dart';
+import 'loopback_server.dart';
+
+/// What the engine reports while a command runs: `phase` is `preparing`, `proving`, `sending`, `pass` or `staging`.
+class EngineProgress {
+  const EngineProgress(this.phase, this.detail);
+  final String phase;
+  final String? detail;
+}
+
+/// A command the page or the worker refused.
+class EngineException implements Exception {
+  EngineException(this.command, this.message);
+  final String command;
+  final String message;
+
+  @override
+  String toString() => '$message ($command)';
+}
+
+/// The Aztec engine: the poll web app's Aztec stack (PXE, wallet, `CrispAztec`, staging pass, ZKPassport SDK) running in a hidden WebView,
+/// served from the app itself. Every proof of the engine is made by the app's native Barretenberg, through the loopback server.
+///
+/// ```text
+/// Dart ──runJavaScript──► page ──postMessage──► Web Worker (Aztec, bb.js backend = fetch /__bbapi)
+///      ◄──JavaScriptChannel──┘ ◄──────────────────┘          │
+/// native Barretenberg (crisp_core) ◄── LoopbackServer ◄──────┘
+/// ```
+class AztecEngine with WidgetsBindingObserver {
+  AztecEngine(this.config) {
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  final AztecPollConfig config;
+
+  /// The WebView hosting the engine, for [EngineHost]. `null` until [ensureStarted] ran.
+  final controller = ValueNotifier<WebViewController?>(null);
+
+  final _pending = <int, Completer<Object?>>{};
+  final _progress = StreamController<EngineProgress>.broadcast();
+  final _passport = StreamController<Map<String, dynamic>>.broadcast();
+  final _logs = <String>[];
+  final _sockets = <int, WebSocket>{};
+  var _nextId = 1;
+  Future<void>? _starting;
+  final _pageReady = Completer<void>();
+  final _workerReady = Completer<void>();
+  LoopbackServer? _server;
+
+  /// What the engine reports while a command runs.
+  Stream<EngineProgress> get progress => _progress.stream;
+
+  /// Events of the ZKPassport request: `bridgeConnected`, `requestReceived`, `generatingProof`, `rejected`, `error` and `proof`.
+  Stream<Map<String, dynamic>> get passport => _passport.stream;
+
+  /// The recent log lines of the page and the worker.
+  List<String> get logs => List.unmodifiable(_logs);
+
+  /// The origin of the WebView, which its IndexedDB and OPFS belong to.
+  String get origin => 'http://127.0.0.1:${_server?.port}';
+
+  /// Starts the loopback server and the WebView, and waits for the page. Safe to call again.
+  Future<void> ensureStarted() => _starting ??= _start().catchError((Object error) {
+        _starting = null;
+        throw error;
+      });
+
+  Future<void> _start() async {
+    final server = LoopbackServer(onControl: kDebugMode || const bool.fromEnvironment('ENGINE_CTL') ? _control : null);
+    await server.start();
+    _server = server;
+
+    final web = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..addJavaScriptChannel('Engine', onMessageReceived: (message) => _fromPage(message.message));
+    await web.loadRequest(Uri.parse('http://127.0.0.1:${server.port}/index.html'));
+    controller.value = web;
+    await _pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
+    await call('l1.init', {
+      'rpcUrl': config.rpcUrl,
+      'board': config.board,
+      'interfold': config.interfold,
+      'ipfsGateway': config.ipfsGateway,
+    });
+  }
+
+  /// Runs a command of the page (`l1.*`, `passport.*`, `env`) or of the Aztec worker and returns its JSON result.
+  Future<Object?> callRaw(String cmd, [Map<String, dynamic> args = const {}, Duration timeout = const Duration(minutes: 5)]) async {
+    final web = controller.value;
+    if (web == null) throw StateError('The engine is not started.');
+    // Commands of the worker wait until its module is loaded; the page answers its own at once.
+    if (!cmd.startsWith('l1.') && !cmd.startsWith('passport.') && cmd != 'env') {
+      await _workerReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The Aztec worker did not start.'));
+    }
+    final id = _nextId++;
+    final completer = Completer<Object?>();
+    _pending[id] = completer;
+    if (kDebugMode) debugPrint('[engine] call #$id $cmd');
+    await web.runJavaScript('window.engine.recv(${jsonEncode(jsonEncode({'id': id, 'cmd': cmd, 'args': args}))});');
+    try {
+      return await completer.future.timeout(timeout);
+    } finally {
+      _pending.remove(id);
+    }
+  }
+
+  /// [callRaw] for the commands whose result is a JSON object.
+  Future<Map<String, dynamic>> call(String cmd, [Map<String, dynamic> args = const {}, Duration timeout = const Duration(minutes: 5)]) async =>
+      ((await callRaw(cmd, args, timeout)) as Map<String, dynamic>?) ?? const {};
+
+  void _fromPage(String raw) {
+    final message = jsonDecode(raw) as Map<String, dynamic>;
+    switch (message['type']) {
+      case 'pageReady':
+        if (!_pageReady.isCompleted) _pageReady.complete();
+      case 'ready':
+        if (!_workerReady.isCompleted) _workerReady.complete();
+      case 'result':
+        if (kDebugMode) debugPrint('[engine] result #${message['id']} ${message['cmd']} ok=${message['ok']}');
+        final completer = _pending[message['id']];
+        if (completer == null) return;
+        if (message['ok'] == true) {
+          completer.complete(message['result']);
+        } else {
+          completer.completeError(EngineException(message['cmd'] as String, message['error'] as String? ?? 'unknown error'));
+        }
+      case 'progress':
+        _progress.add(EngineProgress(message['phase'] as String, message['detail'] as String?));
+      case 'passport':
+        debugPrint('[engine] passport event: ${message['event']}');
+        _passport.add(message..remove('type'));
+      case 'ws':
+        unawaited(_socketCommand(message));
+      case 'log':
+        final line = '${message['level']} ${message['text']}';
+        _logs.add(line);
+        if (_logs.length > 400) _logs.removeRange(0, 100);
+        if (message['level'] != 'debug') debugPrint('[engine] $line');
+    }
+  }
+
+  void _toPage(Map<String, Object?> message) {
+    final web = controller.value;
+    if (web == null) return;
+    unawaited(web.runJavaScript('window.engine.recv(${jsonEncode(jsonEncode(message))});'));
+  }
+
+  // -----------------------------------------------------------------------------------------------------------
+  // The ZKPassport bridge socket. dart:io can set the Origin header; the WebView cannot (see wsproxy.ts).
+  // -----------------------------------------------------------------------------------------------------------
+
+  Future<void> _socketCommand(Map<String, dynamic> message) async {
+    final id = (message['id'] as num).toInt();
+    switch (message['op']) {
+      case 'connect':
+        try {
+          final socket = await _openBridgeSocket(message['url'] as String, config.bridgeOrigin);
+          _sockets[id] = socket;
+          _toPage({'type': 'ws', 'op': 'open', 'id': id});
+          socket.listen(
+            (data) => _toPage({'type': 'ws', 'op': 'message', 'id': id, 'data': data is String ? data : utf8.decode(data as List<int>)}),
+            onError: (Object error) => _toPage({'type': 'ws', 'op': 'error', 'id': id}),
+            onDone: () {
+              _sockets.remove(id);
+              _toPage({'type': 'ws', 'op': 'close', 'id': id, 'code': socket.closeCode ?? 1006, 'reason': socket.closeReason ?? '', 'wasClean': false});
+            },
+            cancelOnError: false,
+          );
+        } catch (error) {
+          debugPrint('[engine] bridge socket failed: $error');
+          _toPage({'type': 'ws', 'op': 'error', 'id': id});
+          _toPage({'type': 'ws', 'op': 'close', 'id': id, 'code': 1006, 'reason': '$error', 'wasClean': false});
+        }
+      case 'send':
+        _sockets[id]?.add(message['data'] as String);
+      case 'close':
+        final socket = _sockets[id];
+        if (socket != null) await socket.close((message['code'] as num?)?.toInt(), message['reason'] as String?);
+    }
+  }
+
+  /// The WebSocket handshake of `dart:io` writes header names in lower case, and the bridge server only reads an `Origin` header spelled that
+  /// way. So the upgrade is done by hand, with the header name's case kept, and the detached socket becomes the WebSocket.
+  static Future<WebSocket> _openBridgeSocket(String url, String origin) async {
+    final client = HttpClient();
+    try {
+      final request = await client.openUrl('GET', Uri.parse(url.replaceFirst('wss://', 'https://').replaceFirst('ws://', 'http://')));
+      final nonce = base64.encode(List.generate(16, (_) => Random.secure().nextInt(256)));
+      request.headers
+        ..set('Connection', 'Upgrade')
+        ..set('Upgrade', 'websocket')
+        ..set('Sec-WebSocket-Key', nonce)
+        ..set('Sec-WebSocket-Version', '13')
+        ..add('Origin', origin, preserveHeaderCase: true);
+      final response = await request.close();
+      if (response.statusCode != HttpStatus.switchingProtocols) {
+        throw WebSocketException('The bridge refused the connection (HTTP ${response.statusCode}).');
+      }
+      return WebSocket.fromUpgradedSocket(await response.detachSocket(), serverSide: false);
+    } finally {
+      client.close();
+    }
+  }
+
+  /// A phone that was in the background has stale sockets: the page is told they closed, so its bridge reconnects at once and asks the
+  /// bridge to replay what the ZKPassport app sent meanwhile. The old sockets are dropped without waiting for their close handshake.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    for (final id in _sockets.keys.toList()) {
+      final socket = _sockets.remove(id)!;
+      _toPage({'type': 'ws', 'op': 'close', 'id': id, 'code': 1006, 'reason': 'app resumed', 'wasClean': false});
+      unawaited(socket.close(4000, 'resumed').catchError((Object _) {}));
+    }
+  }
+
+  // -----------------------------------------------------------------------------------------------------------
+  // Debug control: drive the engine from the host (`curl localhost:8765/__ctl/call -d '{"cmd":...}'`).
+  // -----------------------------------------------------------------------------------------------------------
+
+  Future<Object?> _control(String name, String body) async {
+    switch (name) {
+      case 'call':
+        final request = jsonDecode(body) as Map<String, dynamic>;
+        final watch = Stopwatch()..start();
+        try {
+          final result = await callRaw(request['cmd'] as String, (request['args'] as Map<String, dynamic>?) ?? const {}, Duration(seconds: (request['timeoutSec'] as num?)?.toInt() ?? 900));
+          return {'ok': true, 'ms': watch.elapsedMilliseconds, 'result': result};
+        } catch (error) {
+          return {'ok': false, 'ms': watch.elapsedMilliseconds, 'error': '$error'};
+        }
+      case 'logs':
+        return _logs;
+    }
+    return {'error': 'unknown control $name'};
+  }
+}
+
+/// Keeps the engine's WebView in the widget tree, one pixel wide and out of sight: a WKWebView outside the view hierarchy is throttled.
+class EngineHost extends StatelessWidget {
+  const EngineHost({super.key, required this.engine, required this.child});
+
+  final AztecEngine engine;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Stack(textDirection: TextDirection.ltr, children: [
+        Positioned.fill(child: child),
+        Positioned(
+          left: 0,
+          bottom: 0,
+          width: 1,
+          height: 1,
+          child: ValueListenableBuilder<WebViewController?>(
+            valueListenable: engine.controller,
+            builder: (context, web, _) => web == null ? const SizedBox.shrink() : IgnorePointer(child: Opacity(opacity: 0.01, child: WebViewWidget(controller: web))),
+          ),
+        ),
+      ]);
+}

@@ -16,6 +16,7 @@ class Submission {
     required this.parentIndexPlusOne,
     required this.sentAt,
     this.txHash,
+    this.publishTxHash,
   });
 
   factory Submission.fromJson(Map<String, dynamic> json) => Submission(
@@ -28,6 +29,7 @@ class Submission {
         parentIndexPlusOne: json['parent_index_plus_one'] as int,
         sentAt: json['sent_at'] as int,
         txHash: json['tx_hash'] as String?,
+        publishTxHash: json['publish_tx_hash'] as String?,
       );
 
   final String e3Id;
@@ -38,7 +40,11 @@ class Submission {
   final String ciphertextHash;
   final int parentIndexPlusOne;
   final int sentAt;
+  /// The `finalizeInput` transaction once the data-availability receipt is recorded; before that, the latest hash the server reported.
   String? txHash;
+
+  /// The `publishInput` transaction: the one whose HonkVerifier call verifies the ballot proof on chain.
+  String? publishTxHash;
 
   Map<String, dynamic> toJson() => {
         'e3_id': e3Id,
@@ -50,6 +56,7 @@ class Submission {
         'parent_index_plus_one': parentIndexPlusOne,
         'sent_at': sentAt,
         'tx_hash': txHash,
+        'publish_tx_hash': publishTxHash,
       };
 }
 

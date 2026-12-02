@@ -362,6 +362,11 @@ fn prove_base_insecure_merkle_verifies() {
 
     assert_base_verifies(Preset::Insecure64, Census::Merkle, &proofs);
     assert_eq!(proofs.timings.prove_fold_ms, 0);
+    // The Aztec `cast` takes each proof as exactly 410 fields (and each key as 115, checked above).
+    assert_eq!(proofs.encryption.proof_fields.len(), 410);
+    assert_eq!(proofs.ballot.proof_fields.len(), 410);
+    assert_eq!(proofs.encryption.public_inputs.len(), 3);
+    assert_eq!(proofs.ballot.public_inputs.len(), 10);
 }
 
 #[test]
@@ -575,4 +580,24 @@ fn insecure_preset_equals_the_parameters_sepolia_registers() {
     assert_eq!(params.degree, 64);
     assert_eq!(params.plaintext_modulus, 17_000_000);
     assert_eq!(params.moduli, vec![134_217_089, 134_215_681, 134_215_553]);
+}
+
+/// `[["Blake2s", {"data": h'010203'}]]`: the cheapest `bbapi` command, which carries no state. The answer holds the BLAKE2s hash.
+#[test]
+fn bbapi_call_runs_a_msgpack_command() {
+    let mut request = vec![0x91, 0x92, 0xa7];
+    request.extend_from_slice(b"Blake2s");
+    request.extend_from_slice(&[0x81, 0xa4]);
+    request.extend_from_slice(b"data");
+    request.extend_from_slice(&[0xc4, 3, 1, 2, 3]);
+
+    let response = bbapi_call(request).unwrap();
+    let expected = hex::decode("5f76d39b042c1b6000041e7ba3746c8f1d4707425c571cebd70cab0f87317eff").unwrap();
+    assert!(response.windows(32).any(|window| window == expected.as_slice()), "response {}", hex::encode(&response));
+}
+
+#[test]
+fn keccak256_hex_matches_the_known_vectors() {
+    assert_eq!(keccak256_hex(vec![]), "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
+    assert_eq!(keccak256_hex(b"abc".to_vec()), "0x4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45");
 }

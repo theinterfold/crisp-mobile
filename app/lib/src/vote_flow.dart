@@ -52,6 +52,18 @@ class RoundView {
   bool get finished => stage == 'CiphertextReady' || stage == 'Complete' || stage == 'Failed';
 }
 
+/// A round as a list row shows it.
+class RoundSummary {
+  RoundSummary({required this.stage, required this.start, required this.end, required this.deadline, required this.now});
+  final String stage;
+  final int start;
+  final int end;
+  final int? deadline;
+
+  /// The chain's clock, in seconds.
+  final int now;
+}
+
 /// One step of casting a ballot: `step` of `total`, with a label.
 class VoteProgress {
   const VoteProgress(this.step, this.total, this.label);
@@ -72,12 +84,15 @@ class SentBallot {
 
 /// Where a sent ballot stands, as the server and Sepolia report it.
 class BallotTracking {
-  BallotTracking({required this.availability, required this.selection, required this.txStatus});
+  BallotTracking({required this.availability, required this.selection, required this.txStatus, required this.publishTx});
   final BroadcastStatus? availability;
   final InputSelection? selection;
 
   /// `null` until a transaction hash is known and mined; `success` or `reverted` after.
   final String? txStatus;
+
+  /// The `publishInput` transaction, which verifies the ballot proof on chain; `null` until it is known.
+  final String? publishTx;
 }
 
 /// Casts CRISP ballots: reads the round, authenticates what the server supplies against the chain,
@@ -90,8 +105,6 @@ class VoteFlow {
   final CrispServer server;
   final CrispChain chain;
   final SubmissionStore store;
-
-  bool _srsReady = false;
 
   /// Steps of [castVote]: authenticate the key, encrypt, sign, six proof stages, submit.
   static const totalSteps = 10;
@@ -145,6 +158,20 @@ class VoteFlow {
     );
   }
 
+  /// What a list row shows of a round: where it stands and its window. Four reads of Sepolia, no server state.
+  Future<RoundSummary> summary(BigInt e3Id) async {
+    final e3 = await chain.getE3(e3Id);
+    final stage = await chain.stage(e3Id);
+    final now = await chain.now();
+    int? deadline;
+    try {
+      deadline = await chain.commitmentDeadline(e3Id);
+    } on RpcException {
+      deadline = null;
+    }
+    return RoundSummary(stage: stage, start: e3.inputWindowStart, end: deadline ?? e3.inputWindowEnd, deadline: deadline, now: now);
+  }
+
   /// The preset whose BFV parameters equal the ones the coordinator registered for the round.
   Future<Preset> _presetOf(E3Record e3) async {
     final registered = await chain.registeredParams(e3.paramSet);
@@ -165,13 +192,6 @@ class VoteFlow {
       if (native[i] != registered[i]) return false;
     }
     return true;
-  }
-
-  Future<void> _ensureSrs(void Function(String) onStatus) async {
-    if (_srsReady) return;
-    final path = await ensureSrs(onStatus: onStatus);
-    await initSrs(srsPath: path);
-    _srsReady = true;
   }
 
   /// Encrypt, sign and prove a ballot for `option`, then hand it to the server.
@@ -255,7 +275,7 @@ class VoteFlow {
     final signature = await signBallot(privateKey: voter.privateKey, digestHex: digest);
     final inputs = await attachSignature(preparedInputsJson: prepared.inputsJson, digestHex: digest, signatureHex: signature);
 
-    await _ensureSrs((m) => onProgress(VoteProgress(step, totalSteps, m)));
+    await Srs.ensure(onStatus: (m) => onProgress(VoteProgress(step, totalSteps, m)));
     FullProof? proof;
     const labels = {
       ProofStage.witnessEncryption: 'Encryption circuit: witness',
@@ -293,6 +313,8 @@ class VoteFlow {
       parentIndexPlusOne: input.parentIndexPlusOne.toInt(),
       sentAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
       txHash: status.txHash,
+      // While the relay waits for the data-availability receipt, its hash is the `publishInput` transaction.
+      publishTxHash: status.status == 'pending_availability' ? status.txHash : null,
     );
     await store.write(submission);
 
@@ -305,10 +327,25 @@ class VoteFlow {
     final jobId = submission.jobId;
     if (jobId != null) availability = await server.availability(jobId);
     final txHash = availability?.txHash ?? submission.txHash;
+    var changed = false;
     if (txHash != null && txHash != submission.txHash) {
       submission.txHash = txHash;
-      await store.write(submission);
+      changed = true;
     }
+    if (availability?.status == 'pending_availability' && txHash != null && submission.publishTxHash != txHash) {
+      submission.publishTxHash = txHash;
+      changed = true;
+    }
+    // Once the receipt is recorded the server reports `finalizeInput`; the `publishInput` transaction is then in the program's logs.
+    if (availability?.status == 'success' && submission.publishTxHash == null && txHash != null) {
+      try {
+        submission.publishTxHash = await chain.publishInputTx(BigInt.parse(submission.e3Id), submission.slot, txHash);
+        changed = submission.publishTxHash != null || changed;
+      } catch (_) {
+        // The explorer link is a convenience; the next refresh tries again.
+      }
+    }
+    if (changed) await store.write(submission);
 
     final selection = await server.selection(
       BigInt.parse(submission.e3Id),
@@ -324,7 +361,7 @@ class VoteFlow {
       if (receipt != null) txStatus = receipt['status'] == '0x1' ? 'success' : 'reverted';
     }
 
-    return BallotTracking(availability: availability, selection: selection, txStatus: txStatus);
+    return BallotTracking(availability: availability, selection: selection, txStatus: txStatus, publishTx: submission.publishTxHash);
   }
 
   /// The decrypted tally: from the program when the round has plaintext, else from the server.

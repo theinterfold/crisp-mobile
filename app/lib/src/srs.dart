@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:path_provider/path_provider.dart';
 
+import 'rust/api/crisp.dart' show initSrs;
+
 /// The first (2^21 + 1) points of Aztec's SRS, downloaded once into the app's storage. Returns the
 /// path of the `.dat` file that `initSrs` reads.
 Future<String> ensureSrs({void Function(String message)? onStatus}) async {
@@ -39,4 +41,19 @@ Future<String> ensureSrs({void Function(String message)? onStatus}) async {
     client.close();
   }
   return file.path;
+}
+
+/// The process-wide SRS of the native Barretenberg, loaded once. Both the ballot prover and the Aztec engine's native proofs use it.
+abstract final class Srs {
+  static Future<void>? _ready;
+
+  static Future<void> ensure({void Function(String message)? onStatus}) => _ready ??= _load(onStatus).catchError((Object error) {
+        _ready = null;
+        throw error;
+      });
+
+  static Future<void> _load(void Function(String message)? onStatus) async {
+    final path = await ensureSrs(onStatus: onStatus);
+    await initSrs(srsPath: path);
+  }
 }

@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import '../aztec/aztec_polls.dart' show PollBlocked;
+import '../aztec/engine.dart' show EngineException;
 import '../crisp_server.dart';
 import '../eth_rpc.dart';
 import '../vote_flow.dart';
@@ -49,6 +51,12 @@ UiError describeError(Object error) {
       );
     }
     return UiError('Cannot vote right now', text, tone: ErrorTone.warning, detail: text);
+  }
+  if (error is PollBlocked) {
+    return UiError('Cannot continue', error.message, tone: ErrorTone.warning, detail: text);
+  }
+  if (error is EngineException) {
+    return UiError('The Aztec engine stopped', 'The Aztec side of the app reported an error. Nothing was lost; try again.', detail: text);
   }
   if (error is SocketException || error is TimeoutException || error is http.ClientException || error is HandshakeException) {
     return UiError('Cannot reach the network', 'Check your connection and try again. Nothing was sent.', detail: text);

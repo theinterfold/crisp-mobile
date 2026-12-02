@@ -22,7 +22,7 @@ const SRS_GATES: u32 = 1 << 21;
 static BB_LOCK: Mutex<()> = Mutex::new(());
 static SRS_READY: AtomicBool = AtomicBool::new(false);
 
-fn bb_lock() -> std::sync::MutexGuard<'static, ()> {
+pub(crate) fn bb_lock() -> std::sync::MutexGuard<'static, ()> {
     BB_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 

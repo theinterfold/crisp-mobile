@@ -8,6 +8,7 @@ import 'crisp_chain.dart';
 import 'crisp_server.dart';
 import 'eth_rpc.dart';
 import 'rust/api/crisp.dart' show VoterKey;
+import 'rounds_page.dart';
 import 'submissions.dart';
 import 'ui/about_sheet.dart';
 import 'ui/ballot_panel.dart';
@@ -26,7 +27,10 @@ import 'voter_key.dart';
 /// Vote in the current CRISP round on Sepolia: the voter key lives in the OS keystore, every proof
 /// is made on this phone, and the CRISP server relays the ballot (no gas for the voter).
 class VotePage extends StatefulWidget {
-  const VotePage({super.key});
+  /// Without [e3Id] the page follows the server's current round. With one it shows that round, from the rounds list.
+  const VotePage({super.key, this.e3Id});
+
+  final BigInt? e3Id;
 
   @override
   State<VotePage> createState() => _VotePageState();
@@ -70,6 +74,12 @@ class _VotePageState extends State<VotePage> {
   void initState() {
     super.initState();
     _start();
+    // `--dart-define=OPEN_ROUNDS=true` opens the rounds list at launch (screenshots, simulator tests).
+    if (const bool.fromEnvironment('OPEN_ROUNDS') && widget.e3Id == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => RoundsPage(flow: _flow, server: _flow.server)));
+      });
+    }
   }
 
   @override
@@ -95,7 +105,7 @@ class _VotePageState extends State<VotePage> {
     final voter = _voter;
     if (voter == null || _casting) return;
     try {
-      final round = await _flow.loadRound(voter.address);
+      final round = await _flow.loadRound(voter.address, e3Id: widget.e3Id);
       final submission = round == null ? null : await _flow.store.read(round.e3Id.toString());
       List<BigInt>? tally;
       if (round != null && round.finished) tally = await _flow.tally(round.e3Id);
@@ -205,14 +215,32 @@ class _VotePageState extends State<VotePage> {
     return PageFrame(
       onRefresh: _reload,
       children: [
-        PageTitle(
-          'Vote',
-          subtitle: 'Private voting in CRISP rounds',
-          trailing: IconButton(
-            tooltip: 'About CRISP',
-            icon: const Icon(Icons.info_outline),
-            onPressed: () => showAboutSheet(context, voterAddress: _voter?.address, config: _config),
+        if (widget.e3Id != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _casting ? null : () => Navigator.of(context).maybePop(),
+              icon: const Icon(Icons.arrow_back, size: 18),
+              label: const Text('Rounds'),
+            ),
           ),
+        PageTitle(
+          widget.e3Id == null ? 'Vote' : 'Round',
+          subtitle: widget.e3Id == null ? 'Private voting in CRISP rounds' : 'Round ${shorten(widget.e3Id.toString(), head: 6, tail: 4)}',
+          trailing: widget.e3Id != null
+              ? null
+              : Row(mainAxisSize: MainAxisSize.min, children: [
+                  IconButton(
+                    tooltip: 'All rounds',
+                    icon: const Icon(Icons.format_list_bulleted),
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => RoundsPage(flow: _flow, server: _flow.server))),
+                  ),
+                  IconButton(
+                    tooltip: 'About CRISP',
+                    icon: const Icon(Icons.info_outline),
+                    onPressed: () => showAboutSheet(context, voterAddress: _voter?.address, config: _config),
+                  ),
+                ]),
         ),
         if (_loadError != null) ...[
           Notice(error: _loadErrorFor(_loadError!), onRetry: _reload),

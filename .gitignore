@@ -3,3 +3,7 @@ node_modules
 *.vk
 srs-g1.dat
 /bench-results/
+/app/assets/web/
+/web/dist/
+/dist/
+/rust/target-android/

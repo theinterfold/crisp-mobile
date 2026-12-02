@@ -200,6 +200,16 @@ Future<String> ciphertextCommitment({
   ciphertext: ciphertext,
 );
 
+/// One msgpack command for Barretenberg (`bbapi`): `[[command_name, args]]` in, the msgpack response out. The Aztec engine in the
+/// WebView sends the bytes bb.js would give its WASM module, so ClientIVC proofs of Aztec transactions run on this native copy of
+/// Barretenberg. Call [`init_srs`] first: the engine sends no BN254 SRS of its own.
+Future<Uint8List> bbapiCall({required List<int> input}) =>
+    RustLib.instance.api.crateApiCrispBbapiCall(input: input);
+
+/// `keccak256` of `data`, `0x` + 64 hex digits: the hash an Aztec `cast` and the server's attestation carry for a ciphertext.
+Future<String> keccak256Hex({required List<int> data}) =>
+    RustLib.instance.api.crateApiCrispKeccak256Hex(data: data);
+
 /// Everything needed to encrypt a ballot before the voter has signed anything
 /// (`PrepareBallotInputs` of the SDK).
 class BallotRequest {

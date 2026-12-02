@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// The page of the hidden WebView: relays commands between the Flutter host and the Aztec worker (worker.ts), and does the work that
+// needs no Aztec stack on the main thread: Ethereum reads (l1.ts) and the ZKPassport request (passport.ts).
+//   host -> page: window.engine.recv(json)           (webview_flutter runJavaScript)
+//   page -> host: Engine.postMessage(json)           (webview_flutter JavaScriptChannel)
+import { createL1 } from './l1'
+import { cancelPassportRequest, passportState, startPassportRequest, type PassportArgs } from './passport'
+import { installBridgeSocketProxy } from './wsproxy'
+
+type Json = Record<string, unknown>
+type Command = { id: number; cmd: string; args?: Json }
+
+declare global {
+  interface Window {
+    Engine?: { postMessage(message: string): void }
+    engine: { recv(message: string): void }
+  }
+}
+
+const toHost = (message: Json) => window.Engine?.postMessage(JSON.stringify(message))
+const reply = (id: number, cmd: string, ok: boolean, result?: unknown, error?: string) => toHost({ type: 'result', id, cmd, ok, result, error })
+
+const deliverToSocket = installBridgeSocketProxy(toHost)
+
+const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' })
+worker.onmessage = (event: MessageEvent<Json>) => toHost(event.data)
+worker.onerror = (event) => toHost({ type: 'log', level: 'error', text: `worker crashed: ${event.message} @ ${event.filename}:${event.lineno}` })
+
+let l1: ReturnType<typeof createL1> | undefined
+const needL1 = () => {
+  if (!l1) throw new Error('init first')
+  return l1
+}
+
+async function environment(): Promise<Json> {
+  let opfs = false
+  try {
+    opfs = !!(await navigator.storage.getDirectory())
+  } catch {
+    opfs = false
+  }
+  return {
+    userAgent: navigator.userAgent,
+    origin: location.origin,
+    secureContext: isSecureContext,
+    crossOriginIsolated,
+    indexedDB: typeof indexedDB !== 'undefined',
+    opfs,
+    storagePersisted: (await navigator.storage?.persisted?.().catch(() => undefined)) ?? undefined,
+  }
+}
+
+/** Commands the page answers itself. Everything else goes to the worker. */
+const pageCommands: Record<string, (args: Json) => Promise<unknown> | unknown> = {
+  env: environment,
+  'l1.init': (args) => {
+    l1 = createL1({ rpcUrl: String(args.rpcUrl), board: args.board as `0x${string}`, interfold: args.interfold as `0x${string}`, ipfsGateway: String(args.ipfsGateway) })
+    return { ok: true }
+  },
+  'l1.deployment': () => needL1().deployment(),
+  'l1.boardRounds': () => needL1().boardRounds(),
+  'l1.round': (args) => needL1().round(BigInt(String(args.e3Id)), args.withScope === true),
+  'l1.blockTimestamp': () => needL1().blockTimestamp(),
+  'passport.start': (args) => startPassportRequest(args as unknown as PassportArgs, (event) => toHost({ type: 'passport', ...event })),
+  'passport.state': () => passportState(),
+  'passport.cancel': () => {
+    cancelPassportRequest()
+    return { ok: true }
+  },
+}
+
+window.engine = {
+  recv(raw: string) {
+    const message = JSON.parse(raw) as Json
+    if (message.type === 'ws') {
+      deliverToSocket(message)
+      return
+    }
+    const { id, cmd, args } = message as unknown as Command
+    const handler = pageCommands[cmd]
+    if (!handler) {
+      worker.postMessage({ id, cmd, args })
+      return
+    }
+    Promise.resolve()
+      .then(() => handler(args ?? {}))
+      .then((result) => reply(id, cmd, true, result))
+      .catch((error: unknown) => reply(id, cmd, false, undefined, error instanceof Error ? error.message : String(error)))
+  },
+}
+
+toHost({ type: 'pageReady' })

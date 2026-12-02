@@ -47,8 +47,9 @@ against the SDK. Dart holds UI, networking and storage.
 | Submit a ballot on Ethereum | `encodeSolidityProof` (`envelope.ts`) + server `broadcastVote` | Rust (encoding, done) + Dart (relay, done) | the server pays the gas. The wallet path (`send_from_wallet`) is not offered |
 | Results | `decodeTally`, `getRoundResult` | Dart (done) | `CRISPProgram.decodeTally`, then `state/result` |
 | Wallet / slot key | wagmi (web) | Dart (done) | generated in Rust, stored with `flutter_secure_storage`; no wallet connection |
-| Aztec path (poll app): PXE, account, `cast`, staging pass, register | `@crisp-e3/aztec`, aztec.js | **open** | no Dart or Rust Aztec client exists |
-| ZKPassport registration | ZKPassport app + `@zkpassport/sdk` (`lib/zkpassport.ts`, `PassportStep.tsx`) | Dart (request URL, bridge) | see decision 5 |
+| Aztec path (poll app): PXE, account, `cast`, staging pass, register | `@crisp-e3/aztec`, aztec.js | Hidden WebView engine (`web/`) with native proving | done; `docs/aztec-polls.md` |
+| ZKPassport registration | ZKPassport app + `@zkpassport/sdk` (`lib/zkpassport.ts`, `PassportStep.tsx`) | The SDK in the engine page; the bridge socket opens in Dart with the poll's Origin | done up to the passport scan; `docs/aztec-polls.md` |
+| Browse all rounds | `state/all`, board | Rounds lists on the Vote and Polls tabs | done |
 
 ## Decisions and risks
 
@@ -56,10 +57,9 @@ against the SDK. Dart holds UI, networking and storage.
    an 8-core arm64 emulator with 8 GB RAM, and at 2.9 GiB with 4 GB RAM; nothing was stopped for
    memory. The Mac peaks higher (5.4 GB) because Barretenberg uses 30 threads there. Confirm on
    real phones (`docs/run-on-phones.md`).
-2. **Aztec.** The poll app casts ballots on Aztec, and every Aztec transaction needs the PXE
-   (private execution, kernel proofs). There is no native client. Options: a JavaScript engine in
-   the app running aztec.js with native proving through Rust, or Aztec-free rounds on Ethereum
-   first.
+2. **Aztec: done.** aztec.js runs in a hidden WebView served by an in-app loopback server. Its
+   Barretenberg calls go to the native `bbapi` of `crisp_core` (ClientIVC 2.2 s on the simulator).
+   See `docs/aztec-polls.md`.
 3. **Witness time: done.** Each circuit's program is parsed once (`nargo::ops::execute_program`
    on a cached `Program`). Secure-8192 witnesses now take 1.5 s (encryption) and 0.9 s (ballot)
    on the emulator.
@@ -74,7 +74,8 @@ against the SDK. Dart holds UI, networking and storage.
    There is no official native SDK, so this follows the open-source `@zkpassport/sdk` and
    `@obsidion/bridge`. Reading the passport and proving inside our own app is not possible:
    the verifier accepts face-match proofs only from the official app. Registration still needs
-   Aztec (decision 2).
+   Aztec (decision 2). The app runs the SDK in the engine page. The WebView cannot set the bridge
+   `Origin`, so Dart opens the socket (`docs/aztec-polls.md`).
 
 ## Next slice
 

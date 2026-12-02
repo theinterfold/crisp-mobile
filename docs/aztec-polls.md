@@ -1,0 +1,117 @@
+# Aztec polls in the app
+
+The **Polls** tab runs the poll flow of the CRISP poll web app (`crisp-signal/app`) on the phone.
+A voter registers once with a passport (ZKPassport), then votes privately on Aztec. Every proof is
+made on the phone.
+
+## How it works
+
+```text
+Flutter (Dart)                         hidden WebView (page + Web Worker)
+  AztecEngine ──runJavaScript──►  page.ts ──► worker.ts: PXE, wallet, CrispAztec,
+              ◄──JavaScriptChannel──┘            staging pass, register, cast
+  LoopbackServer (127.0.0.1:8765)  ◄── fetch /__bbapi (msgpack bytes of bb.js)
+  └─ crisp_core: bbapi_call ──► native Barretenberg (one copy, one SRS)
+  crisp_core: prepare_ballot, sign_ballot, prove_base (the two ballot proofs)
+```
+
+- `web/` is a Vite project. `scripts/build-web.sh` builds it into `app/assets/web` (about 85 MB, not
+  committed). Run the script before `flutter run`, `flutter test` or `flutter build`.
+- The engine is the Aztec stack of the web app: `@aztec-labs/*` 6.0.0, `@crisp-e3/aztec` 0.29.0,
+  `@zkpassport/sdk` 0.21.0. The worker routes every `Barretenberg.new` to native code. This covers the
+  ClientIVC proofs of the PXE and the staging pass proof. The page has no WASM prover.
+- `crisp_core` exports `bbapi_call(bytes) -> bytes` (the C `bbapi` of the linked Barretenberg). The
+  BN254 SRS is the one `init_srs` loads for ballots. The engine sends only the Grumpkin SRS (4 MB).
+- The PXE store is persistent (OPFS in the WebView). The worker falls back to a memory store when the
+  persistent store does not open in 45 s.
+- The Aztec account keys (`secret`, `salt`, `signingKey`) and one EVM slot key per poll are in the OS
+  keystore (`flutter_secure_storage`). The engine receives the account keys at start.
+- Ethereum reads (board, Interfold, program, IPFS metadata) run in the page with viem. The list shows
+  every poll of the board and every round the CRISP server knows (`state/all`), newest first, six at a
+  time.
+
+## Registration
+
+1. The app reads the poll and its rules from Ethereum, and the round from Aztec's public logs.
+2. The engine builds the same request as `crisp-signal/app/src/lib/zkpassport.ts`: domain
+   `poll.theinterfold.com`, the program's `scopeOf(e3Id)`, `compressed` mode, `NON_SALTED`
+   identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`.
+3. `url_launcher` opens `request.url` (`https://zkpassport.id/r?...`) as a universal link. The
+   request carries the return link `crispvote://passport`. The scheme is in `Info.plist` and the
+   Android manifest. The link only brings the app to the front.
+4. The proof arrives over the encrypted bridge. The SDK replays missed messages. When the app
+   returns from the background, the app closes its bridge sockets, and the bridge reconnects and
+   replays.
+5. `selectOuterProof` picks the `outer_count_N` proof and checks the circuits version. Then
+   `CrispAztec.register` runs: the PXE executes it and native Barretenberg proves it.
+
+### The domain check (evidence)
+
+The bridge server tells the ZKPassport app the `Origin` header of the request's creator. The app
+compares it with the request domain. A WebView page can only send `http://127.0.0.1:<port>`.
+So the page's `WebSocket` for `wss://bridge.zkpassport.id` is a proxy (`wsproxy.ts`), and the app
+opens the real socket with `Origin: https://poll.theinterfold.com`.
+
+`dart:io` writes header names in lower case, and the server reads only the exact name `Origin`. The
+app does the upgrade by hand and keeps the case (`HttpHeaders.add(..., preserveHeaderCase: true)`).
+
+Test with the official `@obsidion/bridge` joiner (pinned origin) against a request that the engine
+created in the iOS simulator: `secure channel established; bridge origin https://poll.theinterfold.com`,
+and the engine reported `bridgeConnected` and `requestReceived`. A creator without the fix gave the
+joiner `Origin on connect none does not match expected origin`. The ZKPassport app itself was not
+tested: it needs a passport.
+
+## Vote
+
+`CastSession` follows `submitBallot` of the web app:
+
+1. Check the round, the committee key (Aztec log, Interfold, server, and the commitment computed
+   from the key bytes), the server wiring and the slot head.
+2. `prepare_ballot` (insecure-64, Merkle census rebuilt from the Aztec logs), EIP-712 digest, slot
+   signature, `prove_base` (two proofs). The app checks the public inputs and the field counts
+   (115 and 410) before it sends anything.
+3. The worker builds the staging pass (native proof), stages the ciphertext with the server and
+   verifies the attestation.
+4. The worker sends `cast`. The PXE runs it and native Barretenberg makes the ClientIVC proof.
+
+The phone keeps each ciphertext it staged, so a re-vote extends the slot head at once.
+The staging counter is used before staging, as in the web app.
+
+## Request a test poll
+
+Use the poll web app's flow (`CreatePoll.tsx`): pin the metadata (`crisp-signal/poll@1`) to IPFS,
+approve the fee token (MockUSDC), then call `createPoll` of the board
+`0x0faB5C8fBBBb45E26bf4eedaB5Cc1a15e4223AA3` (Sepolia). Rules for the test poll: 2 options,
+`minAge` 18, `allowMockDocuments` false, `nationalityMode` 0, parameter set 4 (insecure-64),
+committee size 0 (minimum), crypto config id `0xd76c4f52…07f4`. The input window must start at least
+2916 s after the request (936 randomness + 180 sortition + 1800 DKG). Watch for `KeyPublished` on
+Ethereum, then `RoundOpened` and `KeyPublished` in the Aztec logs, then
+`POST <server>/aztec/rounds/current`. The server routes are POST.
+
+## Evidence (iOS simulator, Apple silicon Mac)
+
+| Item | Result |
+|---|---|
+| Engine start (WebView, loopback, OPFS) | page ready in under 2 s; `opfs: true`, `indexedDB: true` |
+| Poll read | board poll 2 with title, rules, windows; round open on Aztec, key relayed |
+| PXE + account + SponsoredFPC + `CrispAztec.connect` | 5.6 s first start, 4.2 s after a restart (`create_account` 1098 ms, then 34 ms: the PXE persists) |
+| Real Aztec transaction, native proofs | tx `0x29d44569aec3b07e2862281a28194db0205ed04bfc5faa5eafc89f0af39d965e` (block 92880), 18.7 s with the first SRS and Grumpkin load |
+| Same, steady state | tx `0x0271d9bd4fad0f74911319ffd7929517357f30f7a668764c4c87107b4bd6b89d` (block 92882), 8.8 s; ClientIVC 2.2 s (`ChonkProve` 0.56 s) |
+| Staging pass proof | native `CircuitProve` 0.52 s; the server refused only the unknown census root (test key, expected) |
+| ZKPassport request | URL created, bridge connected, joiner test above |
+
+Not verified: registration with a real passport, `register` and `cast` on a live registered slot,
+and anything on the physical iPhone or on Android.
+
+## Risks
+
+- A WebView process that an app crash leaves behind can hold the OPFS store. On the simulator this
+  hung `connect`; kill the orphaned `WebContent` processes. The worker now falls back to memory
+  after 45 s.
+- WKWebView evaluated `worker.ts` twice in one worker global (iOS 18.7). The worker installs itself
+  only on the first evaluation.
+- iOS can end the WebView process in the background. The ZKPassport request would be lost; the
+  voter starts again.
+- The engine needs about 600 MB for the PXE plus the native prover memory.
+- The IPFS gateway is the dedicated one of the web app's `.env`; the public Pinata gateway did not
+  serve the metadata.

@@ -67,6 +67,27 @@ class InputSelection {
   final String? reason;
 }
 
+/// One entry of `state/all`: a round the server knows, with its tally once it has one.
+class RoundListItem {
+  RoundListItem(this.e3Id, this.tally, this.totalVotes, this.endTime, this.requester);
+
+  factory RoundListItem.fromJson(Map<String, dynamic> json) => RoundListItem(
+        BigInt.parse(json['round_id'].toString()),
+        [for (final t in json['tally'] as List) BigInt.parse(t.toString())],
+        (json['total_votes'] as num).toInt(),
+        (json['end_time'] as num).toInt(),
+        json['requester'] as String,
+      );
+
+  final BigInt e3Id;
+
+  /// Empty until the round is tallied.
+  final List<BigInt> tally;
+  final int totalVotes;
+  final int endTime;
+  final String requester;
+}
+
 class RoundResult {
   RoundResult(this.tally, this.totalVotes, this.emojis);
   final List<BigInt> tally;
@@ -91,6 +112,14 @@ class CrispServer {
     if (response.statusCode != 200) throw ServerException(endpoint, response.statusCode, response.body);
 
     return jsonDecode(response.body);
+  }
+
+  /// Every round the server knows (`state/all`), newest first.
+  Future<List<RoundListItem>> allRounds() async {
+    final list = (await _postJson('state/all', {'requesters': <String>[]})) as List;
+    final rounds = [for (final json in list.cast<Map<String, dynamic>>()) RoundListItem.fromJson(json)];
+    rounds.sort((a, b) => b.e3Id.compareTo(a.e3Id));
+    return rounds;
   }
 
   /// The id of the most recent round, or `null` when there is none.

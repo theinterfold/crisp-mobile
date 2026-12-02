@@ -1,0 +1,440 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// The Aztec side of the CRISP poll flow, as the poll web app runs it (crisp-signal/app/src/lib/{aztec,vote}.ts): an embedded wallet
+// (PXE) with a Schnorr initializerless account, sponsored fees (SponsoredFPC), the `CrispAztec` contract, the staging pass and the
+// `register` / `cast` transactions. It runs in a Web Worker: the CRISP SDK compiles WebAssembly synchronously, which a WebView refuses
+// on the main thread, and the PXE runs long synchronous circuit code. Every Barretenberg call goes to the host (native-bb.ts).
+//
+// The page (page.ts) forwards `{ id, cmd, args }` here and the answers back to the Flutter host.
+import type { CastArguments, InputAttestation } from '@crisp-e3/aztec'
+import type { CrispAztec } from '@crisp-e3/aztec/passport'
+import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
+import { sign } from 'viem/accounts'
+import { bbCalls, onBbCall, useNativeBarretenberg } from './native-bb'
+
+// The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
+// Aztec modules are imported dynamically on purpose: each is a separate chunk that loads when a command first needs it.
+type Json = Record<string, any>
+
+// ---------------------------------------------------------------------------------------------------------------
+// Messages to the page
+// ---------------------------------------------------------------------------------------------------------------
+
+const post = (message: Json) => self.postMessage(JSON.parse(JSON.stringify(message, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))))
+const progress = (phase: string, detail?: string) => post({ type: 'progress', phase, detail })
+
+const nativeConsole = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug }
+const safeJson = (v: unknown) => {
+  try {
+    return JSON.stringify(v, (_k, x) => (typeof x === 'bigint' ? x.toString() : x))
+  } catch {
+    return String(v)
+  }
+}
+/** Aztec's own timings, the only place the PXE reports them. */
+const pxeTimings = { simulateMs: [] as number[], witnessMs: [] as number[], chonkMs: [] as number[] }
+const onLog = (level: keyof typeof nativeConsole, args: unknown[]) => {
+  const text = args.map((a) => (typeof a === 'string' ? a : a instanceof Error ? `${a.name}: ${a.message}` : safeJson(a))).join(' ')
+  let m = /Simulation completed for \S+ in ([\d.]+)ms/.exec(text)
+  if (m) pxeTimings.simulateMs.push(Number(m[1]))
+  m = /Private kernel witness generation took ([\d.]+)ms/.exec(text)
+  if (m) pxeTimings.witnessMs.push(Number(m[1]))
+  m = /"eventName":"client-ivc-proof-generation","duration":([\d.]+)/.exec(text)
+  if (m) pxeTimings.chonkMs.push(Number(m[1]))
+  post({ type: 'log', level, text: text.slice(0, 600) })
+}
+async function timed<T>(name: string, timings: Record<string, number>, fn: () => Promise<T>): Promise<T> {
+  const t0 = performance.now()
+  try {
+    return await fn()
+  } finally {
+    timings[name] = Math.round(performance.now() - t0)
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Reads of the public logs (no wallet)
+// ---------------------------------------------------------------------------------------------------------------
+
+type Config = { nodeUrl: string; aztecContract: Hex; interfold: Address }
+let config: Config | undefined
+let nodePromise: Promise<any> | undefined
+
+const getNode = () => (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) => createAztecNodeClient(config!.nodeUrl)))
+
+async function init(args: Json): Promise<Json> {
+  config = { nodeUrl: args.nodeUrl, aztecContract: args.aztecContract, interfold: args.interfold }
+  nodePromise = undefined
+  return { ok: true }
+}
+
+/** What Aztec's public logs say about one round: the same reads as `loadRound` of the poll app. */
+async function roundLogs(args: Json): Promise<Json> {
+  if (!config) throw new Error('init first')
+  const e3Id = BigInt(args.e3Id)
+  const [{ readLogs, censusFromLogs }, node, { AztecAddress }] = await Promise.all([
+    import('@crisp-e3/aztec'),
+    getNode(),
+    import('@aztec-labs/aztec.js/addresses'),
+  ])
+  const contract = AztecAddress.fromStringUnsafe(config.aztecContract)
+  const [opened, keyPublished, registered, inputs, closed] = await Promise.all([
+    readLogs(node, contract, 'RoundOpened', config.interfold, { e3Id }),
+    readLogs(node, contract, 'KeyPublished', config.interfold, { e3Id }),
+    readLogs(node, contract, 'MemberRegistered', config.interfold, { e3Id }),
+    readLogs(node, contract, 'InputCommitted', config.interfold, { e3Id }),
+    readLogs(node, contract, 'RoundClosed', config.interfold, { e3Id }),
+  ])
+  const members = [...registered].sort((a, b) => a.censusIndex - b.censusIndex)
+  const committed = [...inputs].sort((a, b) => a.index - b.index)
+  const census = censusFromLogs(members)
+  return {
+    opened: opened.length > 0,
+    keyPublished: keyPublished.length > 0,
+    committeeKey: keyPublished[0]?.committeePublicKey,
+    closed: closed.length > 0,
+    members: members.map((log) => log.slot),
+    inputs: committed.length,
+    census: { root: census.root, leaves: census.leaves },
+    txs: {
+      opened: opened[0]?.origin.txHash,
+      keyPublished: keyPublished[0]?.origin.txHash,
+      closed: closed[0]?.origin.txHash,
+      members: members.map((log) => log.origin.txHash),
+      inputs: committed.map((log) => log.origin.txHash),
+    },
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The Aztec session (mirrors crisp-signal/app/src/lib/aztec.ts `createSession`)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** How long the persistent PXE store may take to open before the engine falls back to memory. */
+const STORE_OPEN_TIMEOUT_MS = 45_000
+
+type Session = { node: any; wallet: any; address: any; fee: { paymentMethod: any }; rollupVersion: number; l1ChainId: number; stop: () => Promise<void> }
+let session: Session | undefined
+let client: CrispAztec | undefined
+
+async function connect(args: Json): Promise<Json> {
+  if (!config) throw new Error('init first')
+  if (session && client) return { address: session.address.toString(), cached: true }
+  const timings: Record<string, number> = {}
+  const mods = await timed('import_modules', timings, async () => {
+    const [fee, contracts, bn254, constants, fpcMod, wallets, kv, passport] = await Promise.all([
+      import('@aztec-labs/aztec.js/fee'),
+      import('@aztec-labs/aztec.js/contracts'),
+      import('@aztec-labs/foundation/curves/bn254'),
+      import('@aztec-labs/constants'),
+      import('@aztec-labs/noir-contracts.js/SponsoredFPC'),
+      import('@aztec-labs/wallets/embedded'),
+      import('@aztec-labs/kv-store/sqlite-opfs'),
+      import('@crisp-e3/aztec/passport'),
+    ])
+    return { fee, contracts, bn254, constants, fpcMod, wallets, kv, passport }
+  })
+  const { Fq, Fr } = mods.bn254
+  const node = await getNode()
+  // A first start makes the account's keys; the host keeps them in the OS keystore and passes them back from then on.
+  const generated = args.account ? undefined : { secret: Fr.random().toString(), salt: Fr.random().toString(), signingKey: Fq.random().toString() }
+  const keys: { secret: string; salt: string; signingKey: string } = args.account ?? generated!
+
+  // The PXE keeps its notes and synced state in the WebView's OPFS, so a restart of the app starts from where it stopped. A WebView
+  // without OPFS gets an in-memory store: slower to start, otherwise the same.
+  let persistent = true
+  const wallet = await timed('wallet_create_pxe', timings, async () => {
+    const memory = async () =>
+      mods.wallets.EmbeddedWallet.create(node, { ephemeral: true, pxe: { proverEnabled: true, store: await mods.kv.openTmpStore(true) } })
+    try {
+      // A store another WebView process still holds (after an app crash) never opens: give up after a while instead of waiting forever.
+      return await Promise.race([
+        mods.wallets.EmbeddedWallet.create(node, { pxe: { proverEnabled: true } }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('the persistent store did not open in time')), STORE_OPEN_TIMEOUT_MS)),
+      ])
+    } catch (error) {
+      console.warn(`persistent PXE store unavailable (${error}); using memory`)
+      persistent = false
+      return await memory()
+    }
+  })
+  try {
+    const account = await timed('create_account', timings, () =>
+      wallet.createSchnorrInitializerlessAccount(Fr.fromHexString(keys.secret), Fr.fromHexString(keys.salt), Fq.fromHexString(keys.signingKey)),
+    )
+    const fpc = await timed('register_sponsored_fpc', timings, async () => {
+      const instance = await mods.contracts.getContractInstanceFromInstantiationParams(mods.fpcMod.SponsoredFPCContract.artifact, {
+        salt: new Fr(mods.constants.SPONSORED_FPC_SALT),
+      })
+      await wallet.registerContract(instance, mods.fpcMod.SponsoredFPCContract.artifact)
+      return instance
+    })
+    session = {
+      node,
+      wallet,
+      address: account.address,
+      fee: { paymentMethod: new mods.fee.SponsoredFeePaymentMethod(fpc.address) },
+      rollupVersion: await node.getVersion(),
+      l1ChainId: await node.getChainId(),
+      stop: () => wallet.stop(),
+    }
+    client = await timed('crisp_connect', timings, () => mods.passport.CrispAztec.connect(session as never, config!.aztecContract))
+  } catch (error) {
+    session = undefined
+    client = undefined
+    await wallet.stop()
+    throw error
+  }
+  return { address: session.address.toString(), persistent, timings, generatedAccount: generated }
+}
+
+/**
+ * Whether a poll's nationality rule is what it says. The contract verifies proofs against a ZKPassport commitment to the country list,
+ * which Ethereum cannot recompute: a creator could name a list and commit to another. So the app recomputes the commitment and refuses a
+ * poll that does not match (`checkRules` of the poll app).
+ */
+async function checkRules(args: Json): Promise<Json> {
+  const { nationalityMode, countries, nationalityCommitment } = args as { nationalityMode: number; countries: string[]; nationalityCommitment: string }
+  if (nationalityMode === 0) {
+    return BigInt(nationalityCommitment) === 0n ? { ok: true } : { ok: false, reason: 'The poll carries a nationality commitment it does not use.' }
+  }
+  const passport = await import('@crisp-e3/aztec/passport')
+  const expected = await passport.nationalityCommitment(nationalityMode as 1 | 2, countries)
+  return expected === BigInt(nationalityCommitment)
+    ? { ok: true }
+    : { ok: false, reason: "The poll's nationality commitment does not match its country list, so ZKPassport proofs for this list cannot be registered." }
+}
+
+const requireClient = () => {
+  if (!client || !session) throw new Error('connect first')
+  return { client, session }
+}
+
+/** The ZKPassport circuits release and the validity window the contract verifies registrations against. */
+async function zkpassportRequirements(): Promise<Json> {
+  const { client } = requireClient()
+  const { result } = await client.contract.methods.get_config().simulate({ from: client.session.address })
+  const cfg = result as { zkpassport_version: bigint | { toBigInt(): bigint }; zkpassport_validity_period: bigint }
+  const packed = typeof cfg.zkpassport_version === 'bigint' ? cfg.zkpassport_version : cfg.zkpassport_version.toBigInt()
+  const part = (shift: bigint) => (packed >> shift) & 0xffffn
+  return { circuitsVersion: `${part(240n)}.${part(224n)}.${part(208n)}`, validitySeconds: Number(cfg.zkpassport_validity_period) }
+}
+
+/** The round parameters the contract stored from the ROUND message, plus whether `slot` is registered. */
+async function roundOnChain(args: Json): Promise<Json> {
+  const { client } = requireClient()
+  const e3Id = BigInt(args.e3Id)
+  const round = await client.getRound(e3Id)
+  const slotRegistered = args.slot ? await client.isSlotRegistered(e3Id, args.slot) : undefined
+  return { round, slotRegistered }
+}
+
+async function register(args: Json): Promise<Json> {
+  const { client } = requireClient()
+  const timings: Record<string, number> = {}
+  progress('preparing', 'Preparing the registration')
+  const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
+  return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Casting
+// ---------------------------------------------------------------------------------------------------------------
+
+/** The entry that holds `slot` (the end of its chain of committed inputs), from Aztec's public logs; a new input names it as its parent. */
+async function slotHead(args: Json): Promise<Json> {
+  const { client } = requireClient()
+  const { slotHeadIndex } = await import('@crisp-e3/sdk')
+  const slot = args.slot as Address
+  const logs = (await client.logs('InputCommitted', { e3Id: BigInt(args.e3Id) })).filter((log) => log.slot.toLowerCase() === slot.toLowerCase())
+  const index = await slotHeadIndex(
+    logs.map((log) => ({ index: log.index, slot: log.slot, parentIndexPlusOne: log.parentIndexPlusOne })),
+    slot,
+    () => true,
+  )
+  if (index === undefined) return { head: null }
+  const entry = logs.find((log) => log.index === index)!
+  return { head: { index, encryptedVoteHash: entry.encryptedVoteHash } }
+}
+
+/** A 64-byte `r ‖ s` signature carries no recovery id, so try both parities. */
+async function isSignedBy(digest: Hex, compact: Hex, signer: Address): Promise<boolean> {
+  if (hexToBytes(compact).length !== 64) throw new Error('The attestation signature must be 64 bytes (r ‖ s)')
+  for (const v of ['1b', '1c']) {
+    const recovered = await recoverAddress({ hash: digest, signature: `${compact}${v}` as Hex })
+    if (recovered.toLowerCase() === signer.toLowerCase()) return true
+  }
+  return false
+}
+
+/**
+ * The staging pass (an anonymous, rate-limited ticket proving the sender holds a registered slot key) and the server's availability
+ * attestation for the ciphertext, checked the way `buildCast` of `@crisp-e3/aztec` checks it.
+ */
+async function stage(args: Json): Promise<Json> {
+  const { availabilityDigest, buildStagingPass, destroyStagingPassProver, inputId, stageInput } = await import('@crisp-e3/aztec')
+  const e3Id = BigInt(args.e3Id)
+  const program = args.program as Address
+  const l1ChainId = args.l1ChainId as number
+  const ciphertext = hexToBytes(args.ciphertext as Hex)
+  const staged = { e3Id, slot: args.slot as Address, ciphertext, ciphertextCommitment: args.ciphertextCommitment as Hex, parentIndexPlusOne: args.parentIndexPlusOne as number }
+  const census = { leaves: (args.census.leaves as string[]).map((leaf) => BigInt(leaf)), root: BigInt(args.census.root) }
+  const timings: Record<string, number> = {}
+
+  progress('pass', 'Proving you hold a registered slot, without saying which')
+  let stagingPass
+  try {
+    stagingPass = await timed('staging_pass', timings, () =>
+      buildStagingPass({
+        signer: (hash) => sign({ hash, privateKey: args.slotKey as Hex, to: 'hex' }),
+        census: census as never,
+        credits: BigInt(args.credits),
+        request: { l1ChainId, program, ...staged },
+        maxRequests: args.maxRequests,
+        counter: args.counter,
+      }),
+    )
+  } finally {
+    await destroyStagingPassProver()
+  }
+
+  progress('staging', 'Staging the encrypted ballot with the CRISP server')
+  const attestation: InputAttestation = await timed('stage_input', timings, () => stageInput(args.serverUrl, { ...staged, stagingPass }))
+
+  const encryptedVoteHash = keccak256(bytesToHex(ciphertext))
+  const id = inputId({ program, e3Id, encryptedVoteHash, commitment: staged.ciphertextCommitment, slot: staged.slot, parentIndexPlusOne: staged.parentIndexPlusOne })
+  if (attestation.inputId !== id || attestation.encryptedVoteHash !== encryptedVoteHash) throw new Error('The server attested a different input than the one built')
+  const attested = availabilityDigest({ l1ChainId, program, e3Id, inputId: id, expiresAt: attestation.expiresAt })
+  if (!(await isSignedBy(attested, attestation.signature, args.availabilitySigner))) throw new Error('The attestation is not signed by the availability signer')
+  return { attestation, timings }
+}
+
+const toBigints = (fields: string[]): bigint[] => fields.map((field) => BigInt(field))
+
+/** `cast`: the two base proofs made on the phone, the attestation from `stage`, and a ClientIVC proof of the Aztec transaction. */
+async function cast(args: Json): Promise<Json> {
+  const { client } = requireClient()
+  const timings: Record<string, number> = {}
+  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
+  pxeTimings.simulateMs = []
+  pxeTimings.witnessMs = []
+  pxeTimings.chonkMs = []
+  const attestation = args.attestation as InputAttestation
+  const castArguments: CastArguments = {
+    e3Id: BigInt(args.e3Id),
+    encryptionVk: toBigints(args.encryptionVk),
+    encryptionProof: toBigints(args.encryptionProof),
+    encryptionPublicInputs: toBigints(args.encryptionPublicInputs),
+    crispVk: toBigints(args.crispVk),
+    crispProof: toBigints(args.crispProof),
+    slot: args.slot,
+    ctCommitment: args.ctCommitment,
+    encryptedVoteHash: args.encryptedVoteHash,
+    parentIndexPlusOne: args.parentIndexPlusOne,
+    prevCommitment: BigInt(args.prevCommitment),
+    censusRoot: BigInt(args.censusRoot),
+    expiresAt: BigInt(attestation.expiresAt),
+    signature: attestation.signature,
+    encryptedVote: hexToBytes(args.encryptedVote),
+    attestation: { ...attestation, expiresAt: BigInt(attestation.expiresAt) },
+    stagingCounter: args.stagingCounter,
+  }
+  progress('preparing', 'Running the cast transaction in the Aztec simulator')
+  const sent = await timed('cast_total', timings, () => client.cast(castArguments))
+  return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+}
+
+/** A real, cheap private transaction (an empty call batch, fee paid by the SponsoredFPC): proves the engine and native proving work end to end. */
+async function emptyTransaction(): Promise<Json> {
+  const { session } = requireClient()
+  const { BatchCall } = await import('@aztec-labs/aztec.js/contracts')
+  const timings: Record<string, number> = {}
+  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
+  pxeTimings.simulateMs = []
+  pxeTimings.witnessMs = []
+  pxeTimings.chonkMs = []
+  const result = await timed('send_total', timings, () => new BatchCall(session.wallet, []).send({ from: session.address, fee: session.fee }))
+  const receipt = (result as { receipt?: Json }).receipt ?? (result as Json)
+  return {
+    txHash: receipt.txHash?.toString(),
+    status: receipt.status,
+    blockNumber: receipt.blockNumber,
+    timings,
+    pxe: { ...pxeTimings },
+    bbCalls: JSON.parse(JSON.stringify(bbCalls)),
+  }
+}
+
+async function stop(): Promise<Json> {
+  await session?.stop()
+  session = undefined
+  client = undefined
+  return { ok: true }
+}
+
+const commands: Record<string, (args: Json) => Promise<Json>> = {
+  init,
+  roundLogs,
+  checkRules,
+  connect,
+  zkpassportRequirements,
+  roundOnChain,
+  register,
+  slotHead,
+  stage,
+  cast,
+  emptyTransaction,
+  stop,
+}
+
+/**
+ * Installs the worker: the log forwarding, the native prover and the command handler. WKWebView evaluates this module a second time in
+ * the same worker global (seen on iOS 18.7, the first call of a dynamic `import()`), and the second evaluation would replace the command
+ * handler with one that has none of the state the first built. So only the first evaluation installs anything.
+ */
+function start() {
+  for (const level of Object.keys(nativeConsole) as (keyof typeof nativeConsole)[]) {
+    console[level] = (...args: unknown[]) => {
+      nativeConsole[level](...args)
+      onLog(level, args)
+    }
+  }
+  self.addEventListener('error', (e) => onLog('error', [`worker error ${e.message} @ ${e.filename}:${e.lineno}`]))
+  self.addEventListener('unhandledrejection', (e) => onLog('error', [`unhandledrejection ${e.reason?.stack ?? e.reason}`]))
+
+  useNativeBarretenberg((message) => console.info(`[bb.js] ${message}`))
+
+  // Phases of a transaction, from what the prover is doing: the host shows them as steps.
+  let chonkStarted = 0
+  onBbCall((command, phase, ms) => {
+    if (command === 'ChonkStart' && phase === 'start') {
+      chonkStarted = performance.now()
+      progress('proving', 'Proving the Aztec transaction')
+    }
+    if (command === 'ChonkCompressProof' && phase === 'end') {
+      console.info(`[bb] ClientIVC proof ${(performance.now() - chonkStarted).toFixed(0)} ms`)
+      progress('sending', 'Sending the transaction to Aztec')
+    }
+    if (ms !== undefined && ms > 500) console.info(`[bb] ${command} ${ms.toFixed(0)} ms`)
+  })
+
+  self.onmessage = async (event: MessageEvent<{ id: number; cmd: string; args?: Json }>) => {
+    const { id, cmd, args } = event.data
+    const t0 = performance.now()
+    try {
+      const fn = commands[cmd]
+      if (!fn) throw new Error(`unknown command ${cmd}`)
+      const result = await fn(args ?? {})
+      post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result })
+    } catch (error: any) {
+      post({ type: 'result', id, cmd, ok: false, wallMs: Math.round(performance.now() - t0), error: String(error?.message ?? error), stack: String(error?.stack ?? '') })
+    }
+  }
+}
+
+const scope = self as unknown as { crispWorkerStarted?: boolean }
+if (!scope.crispWorkerStarted) {
+  scope.crispWorkerStarted = true
+  start()
+  post({ type: 'ready' })
+}

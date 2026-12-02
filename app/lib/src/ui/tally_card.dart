@@ -6,12 +6,15 @@ import 'widgets.dart';
 
 /// The decrypted result: one bar per option. The leading option is green, the rest ink.
 class TallyCard extends StatelessWidget {
-  const TallyCard({super.key, required this.tally, required this.mine});
+  const TallyCard({super.key, required this.tally, required this.mine, this.labels});
 
   final List<BigInt> tally;
 
   /// The option this phone voted for, when it knows.
   final int? mine;
+
+  /// What each option is called; Yes and No for a two-option round, numbered otherwise, when omitted.
+  final List<String>? labels;
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +28,7 @@ class TallyCard extends StatelessWidget {
         const SizedBox(height: 12),
         for (var i = 0; i < tally.length; i++)
           _Bar(
-            label: optionLabel(i, tally.length),
+            label: labels != null && i < labels!.length ? labels![i] : optionLabel(i, tally.length),
             count: tally[i],
             fraction: total == BigInt.zero ? 0 : tally[i].toDouble() / total.toDouble(),
             leading: top > BigInt.zero && tally[i] == top,

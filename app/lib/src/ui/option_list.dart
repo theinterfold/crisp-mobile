@@ -7,19 +7,22 @@ import 'theme.dart';
 /// The choices of the round as outlined cards: a white surface, the selected one with a dark
 /// outline and a check (never a coloured fill).
 class OptionList extends StatelessWidget {
-  const OptionList({super.key, required this.count, required this.selected, required this.onSelected, required this.enabled});
+  const OptionList({super.key, required this.count, required this.selected, required this.onSelected, required this.enabled, this.labels});
 
   final int count;
   final int? selected;
   final ValueChanged<int> onSelected;
   final bool enabled;
 
+  /// What each option is called; Yes and No for a two-option round, numbered otherwise, when omitted.
+  final List<String>? labels;
+
   @override
   Widget build(BuildContext context) => Column(children: [
         for (var i = 0; i < count; i++) ...[
           if (i > 0) const SizedBox(height: 10),
           OptionCard(
-            label: optionLabel(i, count),
+            label: labels != null && i < labels!.length ? labels![i] : optionLabel(i, count),
             selected: selected == i,
             enabled: enabled,
             onTap: () {

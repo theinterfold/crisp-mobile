@@ -6,6 +6,7 @@ import '../submissions.dart';
 import '../vote_flow.dart';
 import 'format.dart';
 import 'round_status.dart';
+import 'steps.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -129,9 +130,9 @@ class _BallotPanelState extends State<BallotPanel> {
     final active = widget.casting ? p.active : (confirmed ? proveSteps.length : confirmStep);
     return Column(children: [
       for (var i = 0; i < proveSteps.length; i++)
-        _StepRow(
+        StepRow(
           label: proveSteps[i],
-          state: i < active ? _StepState.done : (i == active ? _StepState.active : _StepState.pending),
+          state: i < active ? RowState.done : (i == active ? RowState.active : RowState.pending),
           detail: i == active && widget.casting ? p.detail : null,
           took: i < active && i < proveSteps.length - 1 ? _took(p, i) : null,
           failed: failed && i == confirmStep,
@@ -146,16 +147,30 @@ class _BallotPanelState extends State<BallotPanel> {
   }
 
   List<Widget> _details(Submission submission, BallotTracking? tracking) {
-    final hash = submission.txHash;
+    final finalizeTx = submission.txHash;
+    final publishTx = tracking?.publishTx ?? submission.publishTxHash;
+    // While the relay waits for the data-availability receipt the only hash is the publishInput one.
+    final recorded = finalizeTx != null && finalizeTx != publishTx;
     final selection = tracking?.selection;
     return [
       FactRow('Your choice', widget.optionLabel),
       if (selection != null) FactRow('In the tally', _selection(selection.status, selection.reason)),
-      FactRow('Transaction', hash == null ? 'Waiting for the relay' : shortAddress(hash), mono: hash != null),
-      if (hash != null) ...[
-        const SizedBox(height: 8),
-        Row(children: [
-          Expanded(child: AppButton(label: 'View on Sepolia', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, widget.txUrl(hash)))),
+      FactRow('Ballot verified on Sepolia', publishTx == null ? 'Waiting for the relay' : shortAddress(publishTx), mono: publishTx != null),
+      if (publishTx != null) _txButtons(publishTx, 'publishInput'),
+      if (recorded) ...[
+        FactRow('Availability recorded', shortAddress(finalizeTx), mono: true),
+        _txButtons(finalizeTx, 'finalizeInput'),
+      ],
+      if (tracking?.availability?.message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(tracking!.availability!.message!, style: AppText.bodyMuted)),
+      if (widget.trackingError != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Could not refresh the status. Pull down to try again.', style: AppText.meta.copyWith(color: AppColors.negative))),
+    ];
+  }
+
+  /// The Sepolia link of a transaction and a button that copies it. `name` is the contract call, for the labels.
+  Widget _txButtons(String hash, String name) => Padding(
+        padding: const EdgeInsets.only(top: 4, bottom: 8),
+        child: Row(children: [
+          Expanded(child: AppButton(label: 'View $name on Sepolia', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, widget.txUrl(hash)))),
           const SizedBox(width: 8),
           OutlinedButton(
             onPressed: () => copyText(context, widget.txUrl(hash), 'Copied the transaction link'),
@@ -163,11 +178,7 @@ class _BallotPanelState extends State<BallotPanel> {
             child: const Icon(Icons.content_copy_outlined, size: 18, semanticLabel: 'Copy transaction link'),
           ),
         ]),
-      ],
-      if (tracking?.availability?.message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(tracking!.availability!.message!, style: AppText.bodyMuted)),
-      if (widget.trackingError != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Could not refresh the status. Pull down to try again.', style: AppText.meta.copyWith(color: AppColors.negative))),
-    ];
-  }
+      );
 
   String _selection(String status, String? reason) => switch (status) {
         'selected' => 'Selected',
@@ -175,60 +186,4 @@ class _BallotPanelState extends State<BallotPanel> {
         'excluded' => 'Not counted${reason == null ? '' : ' ($reason)'}',
         _ => 'Not indexed yet',
       };
-}
-
-enum _StepState { done, active, pending }
-
-class _StepRow extends StatelessWidget {
-  const _StepRow({required this.label, required this.state, this.detail, this.took, this.failed = false});
-
-  final String label;
-  final _StepState state;
-  final String? detail;
-  final Duration? took;
-  final bool failed;
-
-  @override
-  Widget build(BuildContext context) {
-    final active = state == _StepState.active;
-    final Widget marker = switch (state) {
-      _StepState.done => const Icon(Icons.check_circle, size: 20, color: AppColors.green),
-      _StepState.active when failed => const Icon(Icons.cancel, size: 20, color: AppColors.negative),
-      _StepState.active => const _ActiveDot(),
-      _StepState.pending => const Icon(Icons.circle_outlined, size: 20, color: AppColors.stroke),
-    };
-    final status = switch (state) { _StepState.done => 'done', _StepState.active => 'in progress', _StepState.pending => 'waiting' };
-    return Semantics(
-      label: '$label, $status',
-      excludeSemantics: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SizedBox(width: 24, height: 24, child: Center(child: marker)),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(
-                label,
-                style: AppText.body.copyWith(
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: state == _StepState.pending ? AppColors.muted : AppColors.ink,
-                ),
-              ),
-              if (detail != null) Text(detail!, style: AppText.meta),
-            ]),
-          ),
-          if (took != null) Padding(padding: const EdgeInsets.only(left: 8, top: 2), child: Text(formatSeconds(took!), style: AppText.monoMeta)),
-        ]),
-      ),
-    );
-  }
-}
-
-/// The marker of the step in progress.
-class _ActiveDot extends StatelessWidget {
-  const _ActiveDot();
-
-  @override
-  Widget build(BuildContext context) => const Spinner(size: 20);
 }

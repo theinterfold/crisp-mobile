@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'config.dart';
 import 'eth_rpc.dart';
+import 'hex.dart';
 
 /// The Interfold lifecycle stages, in contract order.
 const e3Stages = ['None', 'Requested', 'CommitteeFinalized', 'KeyPublished', 'CiphertextReady', 'Complete', 'Failed'];
@@ -142,6 +143,28 @@ class CrispChain {
     final count = Abi.uintAt(data, offset).toInt();
 
     return [for (var i = 0; i < count; i++) Abi.uintAt(data, offset + 1 + i)];
+  }
+
+  /// `InputCommitted(e3Id, inputId, slotAddress, ...)` of `CRISPProgram`: emitted by `publishInput`.
+  static const _inputCommittedTopic = '0xa0221453453c8053425dbeb259099539a12e0ce6ef8ed52e02f934898d6ac996';
+
+  /// The `publishInput` transaction of a slot's ballot, found in the program's logs of the blocks before `finalizeTx` was mined (the
+  /// two transactions are a few blocks apart). `null` when no log matches. The newest match wins: a slot may have voted before.
+  Future<String?> publishInputTx(BigInt e3Id, String slot, String finalizeTx) async {
+    final receipt = await rpc.receipt(finalizeTx);
+    if (receipt == null) return null;
+    final block = int.parse((receipt['blockNumber'] as String).substring(2), radix: 16);
+    final logs = await rpc.request('eth_getLogs', [
+      {
+        'address': config.program,
+        'fromBlock': '0x${(block > 5000 ? block - 5000 : 0).toRadixString(16)}',
+        'toBlock': '0x${block.toRadixString(16)}',
+        'topics': [_inputCommittedTopic, '0x${toHex(Abi.word(e3Id))}', null, '0x${toHex(Abi.addressWord(slot))}'],
+      }
+    ]) as List;
+    if (logs.isEmpty) return null;
+
+    return (logs.last as Map<String, dynamic>)['transactionHash'] as String?;
   }
 
   Future<int> now() => rpc.latestTimestamp();

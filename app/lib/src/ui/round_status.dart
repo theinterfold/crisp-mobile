@@ -3,8 +3,11 @@ import '../vote_flow.dart';
 /// Where a round stands, in the words the voter's screen uses.
 enum RoundPhase { waitingForKey, notOpen, open, closed, tallied, failed }
 
-RoundPhase roundPhase(RoundView round, int now) {
-  switch (round.stage) {
+RoundPhase roundPhase(RoundView round, int now) =>
+    roundPhaseOf(round.stage, start: round.e3.inputWindowStart, deadline: round.commitmentDeadline, now: now);
+
+RoundPhase roundPhaseOf(String stage, {required int start, required int? deadline, required int now}) {
+  switch (stage) {
     case 'Failed':
       return RoundPhase.failed;
     case 'Complete':
@@ -12,8 +15,7 @@ RoundPhase roundPhase(RoundView round, int now) {
     case 'CiphertextReady':
       return RoundPhase.closed;
     case 'KeyPublished':
-      if (now < round.e3.inputWindowStart) return RoundPhase.notOpen;
-      final deadline = round.commitmentDeadline;
+      if (now < start) return RoundPhase.notOpen;
       if (deadline == null || now >= deadline) return RoundPhase.closed;
       return RoundPhase.open;
     default:

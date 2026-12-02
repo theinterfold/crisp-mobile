@@ -6,6 +6,7 @@
 
 pub mod api;
 
+mod bbapi;
 mod bench;
 mod frb_generated;
 mod census;

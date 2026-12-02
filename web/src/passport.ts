@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// The ZKPassport request of a poll, as the poll web app makes it (crisp-signal/app/src/lib/zkpassport.ts): the same domain, scope, rules
+// and binding to the voter's Aztec address; the same choice of the outer proof. The official SDK runs here, so the encrypted bridge
+// protocol is the official one. The request URL (`https://zkpassport.id/r?...`) is opened by the host as a universal link into the
+// ZKPassport app, with a return link back to this app.
+import type { ProofResult, ZKPassport } from '@zkpassport/sdk'
+
+type Json = Record<string, unknown>
+
+/** ZKPassport nationality rule of a poll: any nationality, only the listed countries, or all but the listed countries. */
+export const NATIONALITY = { None: 0, In: 1, Out: 2 } as const
+
+export type PassportRules = { minAge: number; allowMockDocuments: boolean; nationalityMode: number; countries: string[] }
+
+/** The subproofs a registration's outer proof aggregates: disclosure of the bound data, plus one per age / nationality rule. */
+export const registrationSubproofs = (rules: Pick<PassportRules, 'minAge' | 'nationalityMode'>): 4 | 5 | 6 =>
+  (4 + (rules.minAge > 0 ? 1 : 0) + (rules.nationalityMode !== NATIONALITY.None ? 1 : 0)) as 4 | 5 | 6
+
+/** `outer_count_5` → 5: the number of subproofs the outer circuit aggregates. */
+const subproofsOf = (name: string | undefined) => {
+  const match = name?.match(/(\d+)$/)
+  return match ? Number(match[1]) : undefined
+}
+
+/**
+ * Picks the outer proof of a `compressed` result and checks it fits the poll. A proof the contract cannot verify is only found out
+ * after minutes of proving on Aztec, so everything knowable from the result is checked here and reported with the proof's own
+ * `name` and `version`.
+ */
+export function selectOuterProof(proofs: ProofResult[], expected: { subproofs: 4 | 5 | 6; circuitsVersion: string }) {
+  const seen = proofs.map((p) => `${p.name ?? '?'}@${p.version ?? '?'}`).join(', ') || 'none'
+  console.info('ZKPassport returned proofs', JSON.stringify(proofs.map((p) => ({ name: p.name, version: p.version, index: p.index, total: p.total }))))
+
+  const outer = proofs.find((p) => p.name?.startsWith('outer'))
+  if (!outer?.proof || !outer.vkeyHash) {
+    throw new Error(`ZKPassport returned no compressed outer proof (proofs received: ${seen}). Update the ZKPassport app and try again.`)
+  }
+  const subproofs = subproofsOf(outer.name)
+  if (subproofs !== undefined && subproofs !== expected.subproofs) {
+    throw new Error(
+      `ZKPassport returned the proof ${outer.name} (circuits ${outer.version ?? 'unknown'}), which aggregates ${subproofs} subproofs; ` +
+        `this poll verifies ${expected.subproofs}-subproof proofs of circuits ${expected.circuitsVersion}.`,
+    )
+  }
+  if (outer.version && outer.version !== expected.circuitsVersion) {
+    throw new Error(
+      `ZKPassport returned the proof ${outer.name} of circuits ${outer.version}, but this poll verifies circuits ${expected.circuitsVersion}. ` +
+        'The ZKPassport app and the poll are on different circuit releases.',
+    )
+  }
+  return { proof: outer.proof, vkeyHash: outer.vkeyHash, name: outer.name, version: outer.version }
+}
+
+export type PassportArgs = {
+  domain: string
+  /** The round's scope: the L1 program's `scopeOf(e3Id)`. */
+  scope: string
+  rules: PassportRules
+  validitySeconds: number
+  purpose: string
+  /** The voter's Aztec account: the proof is bound to it, and it sends `register`. */
+  aztecAddress: string
+  circuitsVersion: string
+  /** Where the ZKPassport app sends the user back to, a link of this app. */
+  returnDeepLink: string
+}
+
+let active: { zkPassport: ZKPassport; requestId: string; connected: boolean } | undefined
+
+/**
+ * Opens the request and reports what the phone does through `emit`: `requestReceived` (the app opened it), `generatingProof`,
+ * `rejected`, `error`, and `proof` with the selected outer proof. The bridge socket reconnects and replays missed messages on its own, so
+ * a proof the phone sent while this app was in the background arrives when the app comes back.
+ */
+export async function startPassportRequest(args: PassportArgs, emit: (event: Json) => void): Promise<{ url: string; requestId: string }> {
+  cancelPassportRequest()
+  // Dynamic on purpose: the SDK is large and only voters who register load it.
+  const { ZKPassport, NullifierType } = await import('@zkpassport/sdk')
+  const zkPassport = new ZKPassport(args.domain)
+  const { rules } = args
+  let query = await zkPassport.request({
+    name: 'CRISP Signal',
+    purpose: args.purpose,
+    scope: args.scope,
+    mode: 'compressed',
+    devMode: rules.allowMockDocuments,
+    validity: args.validitySeconds,
+    uniqueIdentifierType: NullifierType.NON_SALTED,
+    returnDeepLink: args.returnDeepLink,
+    replayMissedMessages: true,
+  })
+
+  if (rules.minAge > 0) query = query.gte('age', rules.minAge)
+  // The verifier compares the committed list as given, so pass exactly the stored order.
+  if (rules.nationalityMode === NATIONALITY.In) query = query.in('nationality', rules.countries as never)
+  if (rules.nationalityMode === NATIONALITY.Out) query = query.out('nationality', rules.countries as never)
+
+  if (!/^0x[0-9a-fA-F]+$/.test(args.aztecAddress)) throw new Error('The Aztec address is not hex.')
+  const request = query.bind('user_address', args.aztecAddress as `0x${string}`).done()
+  active = { zkPassport, requestId: request.requestId, connected: false }
+
+  request.onBridgeConnect(() => {
+    if (active) active.connected = true
+    emit({ event: 'bridgeConnected' })
+  })
+  request.onRequestReceived(() => emit({ event: 'requestReceived' }))
+  request.onGeneratingProof(() => emit({ event: 'generatingProof' }))
+  request.onReject(() => emit({ event: 'rejected' }))
+  request.onError((error: unknown) => emit({ event: 'error', message: typeof error === 'string' ? error : String(error) }))
+  request.onSuccess(({ proofs }) => {
+    try {
+      emit({ event: 'proof', ...selectOuterProof(proofs, { subproofs: registrationSubproofs(rules), circuitsVersion: args.circuitsVersion }) })
+    } catch (error) {
+      emit({ event: 'error', message: error instanceof Error ? error.message : String(error) })
+    }
+  })
+
+  return { url: request.url, requestId: request.requestId }
+}
+
+export function passportState(): Json {
+  return active ? { active: true, requestId: active.requestId, bridgeConnected: active.connected } : { active: false }
+}
+
+export function cancelPassportRequest() {
+  if (active) active.zkPassport.cancelRequest(active.requestId)
+  active = undefined
+}
