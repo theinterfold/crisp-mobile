@@ -1,0 +1,24 @@
+[package]
+name = "bbspike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Spike: one C entry point that runs a Barretenberg msgpack `bbapi` request on the native library."
+
+[lib]
+crate-type = ["cdylib", "staticlib", "lib"]
+
+[dependencies]
+# Same Barretenberg release (6.0.0) as bb.js 6.0.0 and as crisp_core. `ffi` links libbb-external.a (build.rs of the crate).
+barretenberg-rs = { version = "=6.0.0", default-features = false, features = ["ffi"] }
+libc = "0.2"
+
+[dev-dependencies]
+rmp-serde = "1"
+rmpv = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[workspace]

@@ -1,0 +1,7 @@
+web/node_modules/
+web/dist/
+app/assets/web/
+app/build/
+native/target/
+# Build outputs copied into the Android project (see scripts/build-install.sh).
+app/android/app/src/main/jniLibs/
