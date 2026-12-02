@@ -21,7 +21,8 @@ use crate::circuits::{self, CircuitKey};
 use crate::{census, prepare, signing, witness};
 
 const ECDSA_PRIVATE_KEY: &str = "0x04da7c413e00d26569910a463c51ab514dca3bc5168c5ceb174b361cd33f9ecc";
-const LOCAL_SRS: &str = "/Users/ctrlc03/Documents/zk/crisp-mobile-bench/fixtures/srs-g1.dat";
+/// A sibling `crisp-mobile-bench` checkout's SRS file, used when present (`CRISP_SRS` overrides it).
+const LOCAL_SRS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crisp-mobile-bench/fixtures/srs-g1.dat");
 
 fn init() {
     static ONCE: Once = Once::new();
