@@ -7,8 +7,19 @@ import 'config.dart';
 import 'crisp_chain.dart';
 import 'crisp_server.dart';
 import 'eth_rpc.dart';
-import 'rust/api/crisp.dart';
+import 'rust/api/crisp.dart' show VoterKey;
 import 'submissions.dart';
+import 'ui/about_sheet.dart';
+import 'ui/ballot_panel.dart';
+import 'ui/errors.dart';
+import 'ui/format.dart';
+import 'ui/option_list.dart';
+import 'ui/round_card.dart';
+import 'ui/round_status.dart';
+import 'ui/tally_card.dart';
+import 'ui/theme.dart';
+import 'ui/voter_row.dart';
+import 'ui/widgets.dart';
 import 'vote_flow.dart';
 import 'voter_key.dart';
 
@@ -32,14 +43,23 @@ class _VotePageState extends State<VotePage> {
 
   VoterKey? _voter;
   RoundView? _round;
+  DateTime _roundLoadedAt = DateTime.now();
   bool _noRound = false;
-  String? _loadError;
+  Object? _loadError;
   Timer? _refresh;
 
+  int? _selected;
   bool _casting = false;
-  VoteProgress? _progress;
   final _elapsed = Stopwatch();
-  String? _castError;
+  final _stepStarts = List<Duration?>.filled(proveSteps.length, null);
+  int _activeStep = 0;
+  String _stepDetail = '';
+
+  /// The round the steps on screen belong to; they are only shown for a ballot made in this session.
+  BigInt? _sessionRound;
+  UiError? _castError;
+  int? _lastOption;
+  final _panelKey = GlobalKey();
 
   Submission? _submission;
   BallotTracking? _tracking;
@@ -82,15 +102,17 @@ class _VotePageState extends State<VotePage> {
       if (!mounted) return;
       setState(() {
         _round = round;
+        _roundLoadedAt = DateTime.now();
         _noRound = round == null;
         _loadError = null;
         _submission = submission;
         _tally = tally;
+        if (_sessionRound != round?.e3Id) _sessionRound = null;
       });
       if (submission != null) await _track(submission);
     } catch (e) {
       debugPrint('reload failed: $e');
-      if (mounted) setState(() => _loadError = '$e');
+      if (mounted) setState(() => _loadError = e);
     }
   }
 
@@ -117,11 +139,21 @@ class _VotePageState extends State<VotePage> {
     setState(() {
       _casting = true;
       _castError = null;
-      _progress = const VoteProgress(0, VoteFlow.totalSteps, 'Starting');
+      _lastOption = option;
+      _sessionRound = round.e3Id;
+      _tracking = null;
+      _activeStep = 0;
+      _stepDetail = 'Starting';
+      _stepStarts.fillRange(0, _stepStarts.length, null);
+      _stepStarts[0] = Duration.zero;
     });
     _elapsed
       ..reset()
       ..start();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final panel = _panelKey.currentContext;
+      if (panel != null) Scrollable.ensureVisible(panel, duration: const Duration(milliseconds: 250), curve: Curves.easeOut, alignment: 0.05);
+    });
     try {
       final sent = await _flow.castVote(
         round: round,
@@ -129,15 +161,37 @@ class _VotePageState extends State<VotePage> {
         option: option,
         onProgress: (p) {
           debugPrint('vote ${p.step}/${p.total}: ${p.label} (${_elapsed.elapsed.inSeconds}s)');
-          if (mounted) setState(() => _progress = p);
+          if (!mounted) return;
+          setState(() {
+            _activeStep = proveStepOf(p.step);
+            _stepStarts[_activeStep] ??= _elapsed.elapsed;
+            _stepDetail = p.label;
+          });
         },
       );
       debugPrint('ballot sent: job ${sent.status.jobId}, status ${sent.status.status}, tx ${sent.status.txHash}, '
           'proof ${sent.timings.totalMs} ms');
-      if (mounted) setState(() => _submission = sent.submission);
+      HapticFeedback.mediumImpact();
+      if (mounted) {
+        setState(() {
+          _submission = sent.submission;
+          _selected = null;
+        });
+      }
     } catch (e) {
       debugPrint('vote failed: $e');
-      if (mounted) setState(() => _castError = '$e');
+      if (mounted) {
+        final error = describeError(e);
+        setState(() {
+          _sessionRound = null;
+          _castError = UiError(
+            error.title,
+            '${error.message}\n\nStopped at: ${proveSteps[_activeStep]}.',
+            tone: error.tone,
+            detail: error.detail,
+          );
+        });
+      }
     } finally {
       _elapsed.stop();
       if (mounted) setState(() => _casting = false);
@@ -146,159 +200,147 @@ class _VotePageState extends State<VotePage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('CRISP vote')),
-        body: RefreshIndicator(
-          onRefresh: _reload,
-          child: ListView(padding: const EdgeInsets.all(16), children: [
-            _voterCard(),
-            const SizedBox(height: 12),
-            _roundCard(),
-            if (_round != null) ...[const SizedBox(height: 12), _voteCard(_round!)],
-            if (_submission != null) ...[const SizedBox(height: 12), _submissionCard(_submission!)],
-            if (_tally != null) ...[const SizedBox(height: 12), _resultCard()],
-          ]),
-        ),
-      );
-
-  Widget _voterCard() {
-    final voter = _voter;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Voter', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
-          SelectableText(voter?.address ?? '…', style: const TextStyle(fontFamily: 'monospace')),
-          const SizedBox(height: 4),
-          const Text('The key was generated on this phone and stays in its keystore. The server sends the '
-              'ballot, so this address needs no ETH.'),
-          if (voter != null)
-            TextButton(onPressed: () => Clipboard.setData(ClipboardData(text: voter.address)), child: const Text('Copy address')),
-        ]),
-      ),
-    );
-  }
-
-  Widget _roundCard() {
+  Widget build(BuildContext context) {
     final round = _round;
-    final children = <Widget>[const Text('Round', style: TextStyle(fontWeight: FontWeight.w600)), const SizedBox(height: 4)];
-    if (_loadError != null) {
-      children.add(Text(_loadError!, style: TextStyle(color: Theme.of(context).colorScheme.error)));
-    } else if (_noRound) {
-      children.add(const Text('The server reports no current round. Pull down to refresh.'));
-    } else if (round == null) {
-      children.add(const LinearProgressIndicator());
-    } else {
-      final state = round.server;
-      children.addAll([
-        _line('Round id', shorten(round.e3Id.toString(), head: 8, tail: 6)),
-        _line('Stage', round.stage),
-        _line('Voting opens', _time(round.e3.inputWindowStart)),
-        _line('Voting closes', round.commitmentDeadline == null ? '…' : _time(round.commitmentDeadline!)),
-        _line('Server status', state?.status ?? 'not indexed yet'),
-        if (state != null) _line('Ballots', '${state.voteCount}'),
-        _line('Census', round.census == Census.merkle ? 'Merkle (token holders)' : 'On-chain voting power'),
-        _line('You', round.eligible ? 'eligible (${round.balance})' : 'not eligible'),
-      ]);
-    }
-    return Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children)));
+    return PageFrame(
+      onRefresh: _reload,
+      children: [
+        PageTitle(
+          'Vote',
+          subtitle: 'Private voting in CRISP rounds',
+          trailing: IconButton(
+            tooltip: 'About CRISP',
+            icon: const Icon(Icons.info_outline),
+            onPressed: () => showAboutSheet(context, voterAddress: _voter?.address, config: _config),
+          ),
+        ),
+        if (_loadError != null) ...[
+          Notice(error: _loadErrorFor(_loadError!), onRetry: _reload),
+          const SizedBox(height: 12),
+        ],
+        if (round != null)
+          RoundCard(round: round, now: _chainNow(round))
+        else if (_noRound)
+          const Panel(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('No round right now', style: AppText.headline),
+              SizedBox(height: 4),
+              Text('The server has no current round. Pull down to refresh.', style: AppText.bodyMuted),
+            ]),
+          )
+        else if (_loadError == null)
+          const _RoundSkeleton(),
+        if (round != null || _noRound || _loadError == null) const SizedBox(height: 12),
+        VoterRow(address: _voter?.address),
+        if (round != null) ..._roundBody(round),
+      ],
+    );
   }
 
-  Widget _voteCard(RoundView round) {
-    final emojis = round.server?.emojis ?? const ['A', 'B'];
+  UiError _loadErrorFor(Object error) {
+    final described = describeError(error);
+    return UiError('Could not load the round', described.message, tone: described.tone, detail: described.detail);
+  }
+
+  int _chainNow(RoundView round) => round.now + DateTime.now().difference(_roundLoadedAt).inSeconds;
+
+  List<Widget> _roundBody(RoundView round) {
+    final phase = roundPhase(round, _chainNow(round));
+    final options = round.server?.numOptions ?? 2;
+    final submission = _submission;
+    final inSession = _sessionRound == round.e3Id;
+    final tally = _tally;
     final canVote = round.acceptingInputs && round.eligible && !_casting;
-    final reason = !round.eligible
-        ? 'This voter is not in the census of the round.'
-        : round.acceptingInputs
-            ? null
-            : round.stage == 'KeyPublished'
-                ? (round.now < round.e3.inputWindowStart ? 'Voting has not opened yet.' : 'Voting is closed.')
-                : round.finished
-                    ? 'The round has ended.'
-                    : 'Waiting for the committee to publish the key (stage ${round.stage}).';
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Cast your vote', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          Row(children: [
-            for (var i = 0; i < 2; i++) ...[
-              if (i > 0) const SizedBox(width: 12),
-              Expanded(
-                child: FilledButton(
-                  onPressed: canVote ? () => _cast(i) : null,
-                  child: Text('Option ${i + 1} ${emojis[i]}'),
-                ),
-              ),
-            ],
-          ]),
-          if (reason != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(reason)),
-          if (_casting && _progress != null) ...[
-            const SizedBox(height: 12),
-            LinearProgressIndicator(value: _progress!.fraction),
-            const SizedBox(height: 4),
-            Text('Step ${_progress!.step} of ${_progress!.total}: ${_progress!.label}'),
-            const Text('Proving on this phone. Keep the app open.'),
-          ],
-          if (_castError != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_castError!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
-        ]),
-      ),
-    );
+    final votingOpen = phase == RoundPhase.open || phase == RoundPhase.notOpen || phase == RoundPhase.waitingForKey;
+    return [
+      if (tally != null) ...[
+        const SizedBox(height: 12),
+        TallyCard(tally: tally, mine: submission?.option),
+      ],
+      if (_casting || submission != null) ...[
+        SizedBox(key: _panelKey, height: 12),
+        BallotPanel(
+          casting: _casting,
+          progress: inSession ? ProvingProgress(active: _activeStep, detail: _stepDetail, startedAt: List.of(_stepStarts), clock: _elapsed) : null,
+          submission: submission,
+          tracking: _tracking,
+          trackingError: _trackingError,
+          txUrl: _config.txUrl,
+          optionLabel: submission == null ? '' : optionLabel(submission.option, options),
+        ),
+      ],
+      if (_castError != null) ...[
+        const SizedBox(height: 12),
+        Notice(error: _castError!, onRetry: _lastOption == null ? null : () => _cast(_lastOption!)),
+      ],
+      if (votingOpen && !_casting) ...[
+        const SizedBox(height: 24),
+        Semantics(header: true, child: Text(submission == null ? 'Cast your vote' : 'Change your vote', style: AppText.panel)),
+        const SizedBox(height: 4),
+        Text(
+          submission == null ? 'Pick one option. You can change it while voting is open.' : 'Your last ballot counts. Pick an option to replace it.',
+          style: AppText.bodyMuted,
+        ),
+        const SizedBox(height: 12),
+        if (!round.eligible) ...[
+          Notice(
+            error: describeError(VoteBlocked('This voter is not in the census of the round.')),
+            extra: AppButton(
+              label: 'Copy voter address',
+              icon: Icons.content_copy_outlined,
+              kind: ButtonKind.outline,
+              onPressed: _voter == null ? null : () => copyText(context, _voter!.address, 'Copied the voter address'),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+        OptionList(
+          count: options,
+          selected: _selected,
+          enabled: canVote,
+          onSelected: (i) => setState(() => _selected = i),
+        ),
+        const SizedBox(height: 16),
+        AppButton(
+          label: 'Cast private vote',
+          icon: Icons.lock_outline,
+          kind: ButtonKind.green,
+          onPressed: canVote && _selected != null ? () => _cast(_selected!) : null,
+        ),
+        const SizedBox(height: 10),
+        Text(_hint(round, canVote), style: AppText.meta, textAlign: TextAlign.center),
+      ],
+    ];
   }
 
-  Widget _submissionCard(Submission submission) {
-    final tracking = _tracking;
-    final txHash = submission.txHash;
-    final selection = tracking?.selection;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Your ballot', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
-          _line('Option', '${submission.option + 1}'),
-          _line('Server job', tracking?.availability?.status ?? '…'),
-          _line('Selection', selection == null ? '…' : '${selection.status}${selection.reason == null ? '' : ' (${selection.reason})'}'),
-          _line('Sepolia', txHash == null ? 'waiting for the relay' : (tracking?.txStatus ?? 'pending')),
-          if (txHash != null) ...[
-            const SizedBox(height: 4),
-            SelectableText(_config.txUrl(txHash), style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
-            TextButton(onPressed: () => Clipboard.setData(ClipboardData(text: _config.txUrl(txHash))), child: const Text('Copy transaction link')),
-          ],
-          if (tracking?.availability?.message != null) Text(tracking!.availability!.message!),
-          if (_trackingError != null) Text(_trackingError!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-        ]),
-      ),
-    );
+  String _hint(RoundView round, bool canVote) {
+    if (canVote) {
+      return _selected == null
+          ? 'Choose an option to continue.'
+          : 'Your phone encrypts and proves your vote, about 30 seconds. Your choice stays secret.';
+    }
+    if (!round.eligible) return 'This voter key cannot vote in this round.';
+    if (round.stage != 'KeyPublished') return 'Voting starts once the committee has published the key.';
+    return round.now < round.e3.inputWindowStart ? 'Voting has not opened yet.' : 'Voting is closed.';
   }
+}
 
-  Widget _resultCard() {
-    final emojis = _round?.server?.emojis ?? const ['A', 'B'];
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
+/// What the round card shows while the first load runs.
+class _RoundSkeleton extends StatelessWidget {
+  const _RoundSkeleton();
+
+  @override
+  Widget build(BuildContext context) => const Panel(
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('Result', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
-          for (var i = 0; i < _tally!.length; i++) _line('Option ${i + 1} ${i < emojis.length ? emojis[i] : ''}', '${_tally![i]}'),
-        ]),
-      ),
-    );
-  }
-
-  Widget _line(String label, String value) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 1),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SizedBox(width: 120, child: Text(label)),
-          Expanded(child: Text(value, style: const TextStyle(fontFamily: 'monospace'))),
+          Skeleton(width: 90, height: 12),
+          SizedBox(height: 18),
+          Skeleton(width: 200, height: 24),
+          SizedBox(height: 10),
+          Skeleton(height: 14),
+          SizedBox(height: 18),
+          Skeleton(height: 14),
+          SizedBox(height: 10),
+          Skeleton(height: 14),
         ]),
       );
-
-  String _time(int unixSeconds) {
-    final t = DateTime.fromMillisecondsSinceEpoch(unixSeconds * 1000).toLocal();
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
-  }
 }

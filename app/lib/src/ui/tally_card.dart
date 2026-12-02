@@ -1,0 +1,86 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'format.dart';
+import 'theme.dart';
+import 'widgets.dart';
+
+/// The decrypted result: one bar per option. The leading option is green, the rest ink.
+class TallyCard extends StatelessWidget {
+  const TallyCard({super.key, required this.tally, required this.mine});
+
+  final List<BigInt> tally;
+
+  /// The option this phone voted for, when it knows.
+  final int? mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = tally.fold<BigInt>(BigInt.zero, (a, b) => a + b);
+    final top = tally.fold<BigInt>(BigInt.zero, (a, b) => a > b ? a : b);
+    return Panel(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Semantics(header: true, child: Text('Result', style: AppText.panel)),
+        const SizedBox(height: 4),
+        Text('${total.toString()} ${total == BigInt.one ? 'vote' : 'votes'} counted', style: AppText.bodyMuted),
+        const SizedBox(height: 12),
+        for (var i = 0; i < tally.length; i++)
+          _Bar(
+            label: optionLabel(i, tally.length),
+            count: tally[i],
+            fraction: total == BigInt.zero ? 0 : tally[i].toDouble() / total.toDouble(),
+            leading: top > BigInt.zero && tally[i] == top,
+            mine: mine == i,
+          ),
+      ]),
+    );
+  }
+}
+
+class _Bar extends StatelessWidget {
+  const _Bar({required this.label, required this.count, required this.fraction, required this.leading, required this.mine});
+
+  final String label;
+  final BigInt count;
+  final double fraction;
+  final bool leading;
+  final bool mine;
+
+  @override
+  Widget build(BuildContext context) {
+    final percent = (fraction * 100).round();
+    return Semantics(
+      label: '$label: $count votes, $percent percent${mine ? ', your vote' : ''}',
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: Text('$label${mine ? '  ·  your vote' : ''}', style: AppText.body.copyWith(fontWeight: FontWeight.w500)),
+            ),
+            const SizedBox(width: 8),
+            Text('$count', style: AppText.mono),
+            SizedBox(width: 44, child: Text('$percent%', textAlign: TextAlign.end, style: AppText.monoMeta)),
+          ]),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(3),
+            child: SizedBox(
+              height: 8,
+              child: Stack(children: [
+                const Positioned.fill(child: ColoredBox(color: AppColors.chrome)),
+                Positioned.fill(
+                  child: FractionallySizedBox(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: fraction.clamp(0, 1),
+                    child: ColoredBox(color: leading ? AppColors.green : AppColors.ink),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
