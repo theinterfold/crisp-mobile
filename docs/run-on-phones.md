@@ -139,9 +139,22 @@ Run these cases, in this order:
 | 2 | insecure-64 | Merkle | Base + fold | testnet rounds on Ethereum |
 | 3 | secure-8192 | On-chain | Base + fold | governance (mainnet) |
 
-## Results so far (no phone yet)
+## Results
 
-Arm64 Android 14 emulator, 8 cores, warm runs, 2 December 2026:
+### iPhone 17 Pro (iOS 27.0.1, 6 threads, app, free Apple ID with Increased Memory Limit)
+
+2 December 2026, two runs each, cold and warm about the same:
+
+| Case | Encryption | Ballot | Fold | Total | Peak memory |
+|---|---|---|---|---|---|
+| secure-8192 Merkle base | 9.4–9.9 s | 9.7–10.5 s | – | 23 s | 3.80 GiB |
+| secure-8192 on-chain full | 9.4–10.1 s | 9.9 s | 7.1–7.3 s | 30 s | 4.00 GiB |
+
+Witnesses and ballot preparation add about 2.7 s. iOS did not stop the app for memory.
+
+### Arm64 Android 14 emulator (no Android phone tested)
+
+8 cores, warm runs, 2 December 2026:
 
 | Case | Emulator RAM | Total | Peak memory |
 |---|---|---|---|
