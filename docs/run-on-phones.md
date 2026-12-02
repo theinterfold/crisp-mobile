@@ -106,8 +106,10 @@ The Apple ID in Xcode can be different from the Apple ID on the iPhone.
 
 3. Do not set the team in the Xcode project: Xcode writes it into `project.pbxproj`, which is in
    git.
-4. If the build says that the bundle identifier `com.theinterfold.crisp` is not available, add
-   `PRODUCT_BUNDLE_IDENTIFIER = com.<yourname>.crisp` to the same file.
+4. If the build says that the bundle identifier `com.theinterfold.crisp` is not available, change
+   it in Xcode (**Signing & Capabilities > Bundle Identifier**, for example `com.<yourname>.crisp`).
+   The target setting overrides the xcconfig file, so this changes `project.pbxproj`. Do not
+   commit that change.
 
 During the first build, macOS asks several times for the keychain password (code signing). Type
 your Mac login password and click **Always Allow**.
