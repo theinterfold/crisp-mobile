@@ -24,7 +24,7 @@ class EngineException implements Exception {
   final String command;
   final String message;
 
-  /// Where the worker failed: the error's name, its stack and the IndexedDB databases the worker opened. Shown behind the message, so
+  /// Where the worker failed: the error's name, the last steps the worker took and its stack. Shown behind the message, so
   /// a screenshot of the error says which store or call failed.
   final String? diagnostics;
 
@@ -202,13 +202,13 @@ class AztecEngine with WidgetsBindingObserver {
     }
   }
 
-  /// `Name · idb: keyval-store@12s · first stack lines`, from a failed result of the worker.
+  /// `Name · steps: 12s register: read the round, … · first stack lines`, from a failed result of the worker.
   static String? _diagnostics(Map<String, dynamic> message) {
-    final stack = ((message['stack'] as String?) ?? '').split('\n').where((l) => l.trim().isNotEmpty).take(4).map((l) => l.trim()).join(' | ');
-    final idb = (message['idb'] as List<dynamic>?)?.join(', ');
+    final stack = ((message['stack'] as String?) ?? '').split('\n').where((l) => l.trim().isNotEmpty).take(6).map((l) => l.trim()).join(' | ');
+    final steps = (message['steps'] as List<dynamic>?)?.join(', ');
     final parts = [
       if ((message['errorName'] as String?)?.isNotEmpty ?? false) message['errorName'] as String,
-      if (idb != null && idb.isNotEmpty) 'idb: $idb',
+      if (steps != null && steps.isNotEmpty) 'steps: $steps',
       if (stack.isNotEmpty) stack,
     ];
     return parts.isEmpty ? null : parts.join(' · ');

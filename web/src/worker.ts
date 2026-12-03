@@ -11,6 +11,7 @@ import type { CrispAztec } from '@crisp-e3/aztec/passport'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall, useNativeBarretenberg } from './native-bb'
+import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
 // Aztec modules are imported dynamically on purpose: each is a separate chunk that loads when a command first needs it.
@@ -116,6 +117,52 @@ async function roundLogs(args: Json): Promise<Json> {
  */
 const STORE_OPEN_TIMEOUT_MS = 15_000
 
+/**
+ * The PXE serialises its work in an operation queue whose error handler reads `error.name`: a dependency that rejects with `null` (or any
+ * other non-`Error`) crashes that handler with "null is not an object (evaluating 'e.name')" and the real failure is lost. This wraps the
+ * queue's three entry points (the sync with the node, the anchor block read and the operation itself) so such a rejection becomes an
+ * `Error` that names the stage, the value and what the PXE was doing. Errors pass through untouched.
+ */
+function nameNonErrorRejections(wallet: any) {
+  const queue = wallet?.pxe?.operationQueue
+  if (!queue?.runSynced || !queue.synchronizer?.sync || !queue.anchorBlockStore?.getBlockHeader) {
+    console.warn('the PXE operation queue has another shape; non-Error rejections are not named')
+    return
+  }
+  const asError = (value: unknown, stage: string, context?: () => string[]) => {
+    if (value instanceof Error) return value
+    let doing = ''
+    try {
+      doing = context?.().join(' | ') ?? ''
+    } catch {
+      doing = ''
+    }
+    return new Error(`The PXE ${stage} rejected with ${describeThrown(value)}${doing ? ` (${doing.slice(0, 300)})` : ''}`)
+  }
+  const wrap = (owner: any, method: string, stage: string) => {
+    const original = owner[method].bind(owner)
+    owner[method] = async (...args: unknown[]) => {
+      mark(`pxe ${stage}`)
+      try {
+        return await original(...args)
+      } catch (error) {
+        throw asError(error, stage)
+      }
+    }
+  }
+  wrap(queue.synchronizer, 'sync', 'sync with the node')
+  wrap(queue.anchorBlockStore, 'getBlockHeader', 'anchor block read')
+  const runSynced = queue.runSynced.bind(queue)
+  queue.runSynced = (fn: (...args: unknown[]) => Promise<unknown>, options?: { errorContext?: () => string[] }) =>
+    runSynced(async (...args: unknown[]) => {
+      try {
+        return await fn(...args)
+      } catch (error) {
+        throw asError(error, 'operation', options?.errorContext)
+      }
+    }, options)
+}
+
 /** The part of `connect` that is running, shown by the host ("Starting the Aztec engine"). */
 const connectStep = (label: string) => progress('connect', label)
 
@@ -175,6 +222,7 @@ async function openSession(args: Json): Promise<Json> {
       return await memory()
     }
   })
+  nameNonErrorRejections(wallet)
   try {
     connectStep('Creating your Aztec account')
     const account = await timed('create_account', timings, () =>
@@ -426,6 +474,7 @@ function start() {
   // Phases of a transaction, from what the prover is doing: the host shows them as steps.
   let chonkStarted = 0
   onBbCall((command, phase, ms) => {
+    if (command.startsWith('Chonk')) mark(`prove: ${command} ${phase}${ms === undefined ? '' : ` ${Math.round(ms)} ms`}`)
     if (command === 'ChonkStart' && phase === 'start') {
       chonkStarted = performance.now()
       progress('proving', 'Proving the Aztec transaction')
@@ -454,7 +503,8 @@ function start() {
         wallMs: Math.round(performance.now() - t0),
         error: String(error?.message ?? error),
         stack: String(error?.stack ?? ''),
-        errorName: String(error?.name ?? ''),
+        errorName: error instanceof Error ? error.name : `non-Error ${describeThrown(error)}`,
+        steps: recentSteps(),
       })
     }
   }

@@ -41,7 +41,11 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   and builds that capsule.
 - The engine worker uses no IndexedDB: bb.js's `GrumpkinCrs` caches the SRS in it (idb-keyval, a connection kept for the worker's
   life, which WebKit can drop while iOS suspends the app), so `native-bb.ts` downloads the Grumpkin points itself (HTTP cache).
-  A failed command returns the error's name and stack; the app shows them behind the message (`EngineException.diagnostics`).
+  A failed command returns the error's name, the last steps the worker took (`trace.ts`) and its stack; the app shows them behind the
+  message (`EngineException.diagnostics`).
+- The PXE's operation queue crashes on a rejection with `null` ("null is not an object (evaluating 'e.name')") and hides the real error.
+  `nameNonErrorRejections` (worker.ts) turns such a rejection into an `Error` naming the stage, the value and what the PXE was doing.
+  The source of one seen on an iPhone after the ZKPassport hand-off is not found yet; the error now says what it was.
 - The ZKPassport SDK deletes the IndexedDB database `keyval-store` once per origin; bb.js keeps the worker's Grumpkin
   SRS in it. The page marks the SDK's migration as done (`keepBbCache`), because the delete blocks on the worker's open
   connection and hangs the SDK's verification, or races the worker's open.

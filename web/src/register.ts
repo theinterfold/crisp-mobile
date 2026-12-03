@@ -10,6 +10,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254'
 import { getContractClassFromArtifact } from '@aztec-labs/stdlib/contract'
 import { Capsule } from '@aztec-labs/stdlib/tx'
 import { getAddress, type Address } from 'viem'
+import { mark } from './trace'
 
 /*
  * The deployed `CrispAztec` and ZKPassport registry were built after `@crisp-e3/aztec` 0.29.0 and `@zkpassport/aztec` 0.1.0-beta shipped, and
@@ -64,15 +65,19 @@ class DeployedCrispAztec extends CrispAztec {
   }
 
   override async register(args: { e3Id: bigint; slot: Address; proof: ProofResult }) {
+    mark('register: read the round')
     const round = await this.getRound(args.e3Id)
     if (!round) throw new Error(`Round ${args.e3Id} is not open on Aztec yet`)
+    mark('register: read the config')
     const { zkpassport_registry } = await this.view<{ zkpassport_registry: Parameters<typeof registerZKPassportRegistry>[2] }>(this.contract.methods.get_config())
+    mark('register: register the ZKPassport registry')
     await registerZKPassportRegistry(this.session.wallet, this.session.node, zkpassport_registry, await artifactOf('ZKPassportRegistry'))
 
     const roundId = this.roundIdFor(args.e3Id)
     const slot = BigInt(args.slot)
     const withAge = round.minAge > 0n
     const withNationality = round.nationalityMode !== 0
+    mark('register: build the proof capsule')
     const capsule = await registrationCapsule(this.contract.address, this.session.address, args.proof, registrationSubproofs(round))
     const methods = this.contract.methods
     const call =
@@ -83,6 +88,7 @@ class DeployedCrispAztec extends CrispAztec {
           : withNationality
             ? methods.register_with_nationality(roundId, slot)
             : methods.register(roundId, slot)
+    mark('register: send (simulate, prove, send)')
     return this.send(call, [capsule])
   }
 }
