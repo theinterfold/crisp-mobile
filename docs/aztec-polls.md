@@ -47,12 +47,11 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 1. The app reads the poll and its rules from Ethereum, and the round from Aztec's public logs.
 2. The engine builds the same request as `crisp-signal/app/src/lib/zkpassport.ts`: domain
    `poll.theinterfold.com`, the program's `scopeOf(e3Id)`, `compressed` mode, `NON_SALTED`
-   identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`, `bind(chain, <Aztec network>)`.
-   The Aztec network is `aztec_testnet` or `aztec`. It is the ZKPassport proof's binding: the phone proves
-   against the certificate roots live in that network's ZKPassport registry. Without it, the app builds
-   real-passport proofs against Ethereum mainnet's root, which the Aztec testnet registry does not hold.
-   The flag is `AztecPollConfig.zkPassportAztecNetwork`. Unset, it follows `chainId` (L1 Sepolia →
-   `aztec_testnet`, L1 Ethereum → `aztec`). The engine refuses a missing or unknown value.
+   identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`.
+   By default the proof is bound to the Aztec account only. `AztecPollConfig.zkPassportAztecNetwork` (`aztec_testnet` or `aztec`)
+   adds `bind(chain, ...)`; set it only when the deployed `CrispAztec` vendors a ZKPassport verifier with chain binding. Older
+   verifiers commit to `user_address` alone, and a chain-bound proof fails with "param commitment mismatch" (the deployed contracts
+   of 0.29.0 are of that kind). An unknown value is refused.
 3. `url_launcher` opens `request.url` (`https://zkpassport.id/r?...`) as a universal link. The
    request carries the return link `crispvote://passport`. The scheme is in `Info.plist` and the
    Android manifest. The link only brings the app to the front.

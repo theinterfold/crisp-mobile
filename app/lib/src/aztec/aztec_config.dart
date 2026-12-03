@@ -34,28 +34,18 @@ class AztecPollConfig {
   /// The domain the `CrispAztec` contract was deployed with. ZKPassport shows it to voters and derives the proof's identifier from it.
   final String zkPassportDomain;
 
-  /// Optional explicit Aztec network (`aztec_testnet` or `aztec`) the ZKPassport proof is bound to. Unset, it follows [chainId], the L1 of
-  /// the Aztec network: see [aztecNetwork].
+  /// Optional (`aztec_testnet` or `aztec`): also bind the ZKPassport proof to this Aztec network. Null (the default) binds the voter's
+  /// Aztec account only. It must match the verifier the deployed `CrispAztec` vendors: one from before ZKPassport's chain binding commits
+  /// to `user_address` alone, and a proof that also binds `chain` fails with "param commitment mismatch". Set it only once the
+  /// deployment's contract is updated to the verifier that checks the chain.
   final String? zkPassportAztecNetwork;
 
-  /// The Aztec network the ZKPassport request binds the proof to, so the ZKPassport app proves against the certificate roots live in
-  /// that network's registry: the explicit [zkPassportAztecNetwork], else `aztec_testnet` for L1 Sepolia and `aztec` for L1 Ethereum.
-  /// Anything else throws; an unbound proof uses Ethereum mainnet's roots, which the registry on Aztec does not hold.
-  String get aztecNetwork {
+  /// The network the request also binds the proof to, or null for the account only. Anything but `aztec` / `aztec_testnet` throws.
+  String? get aztecNetwork {
     final explicit = zkPassportAztecNetwork;
-    if (explicit != null) {
-      if (explicit == 'aztec' || explicit == 'aztec_testnet') return explicit;
-      throw StateError(
-        'zkPassportAztecNetwork must be aztec or aztec_testnet, not "$explicit".',
-      );
-    }
-    return switch (chainId) {
-      11155111 => 'aztec_testnet',
-      1 => 'aztec',
-      _ => throw StateError(
-        'L1 chain $chainId has no ZKPassport Aztec network. Set zkPassportAztecNetwork.',
-      ),
-    };
+    if (explicit == null) return null;
+    if (explicit == 'aztec' || explicit == 'aztec_testnet') return explicit;
+    throw StateError('zkPassportAztecNetwork must be aztec or aztec_testnet, not "$explicit".');
   }
 
   /// The link the ZKPassport app opens when the voter is done: it brings this app to the front.
