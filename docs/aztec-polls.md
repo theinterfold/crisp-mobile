@@ -39,6 +39,9 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   The CrispAztec of the board differs from the one `@crisp-e3/aztec` 0.29.0 bundles in its class and in the proof capsule
   (`vk ‖ proof ‖ public_inputs ‖ circuit_version`), so `register.ts` connects with the vendored artifact of CRISP PR #27
   and builds that capsule.
+- The engine worker uses no IndexedDB: bb.js's `GrumpkinCrs` caches the SRS in it (idb-keyval, a connection kept for the worker's
+  life, which WebKit can drop while iOS suspends the app), so `native-bb.ts` downloads the Grumpkin points itself (HTTP cache).
+  A failed command returns the error's name and stack; the app shows them behind the message (`EngineException.diagnostics`).
 - The ZKPassport SDK deletes the IndexedDB database `keyval-store` once per origin; bb.js keeps the worker's Grumpkin
   SRS in it. The page marks the SDK's migration as done (`keepBbCache`), because the delete blocks on the worker's open
   connection and hangs the SDK's verification, or races the worker's open.

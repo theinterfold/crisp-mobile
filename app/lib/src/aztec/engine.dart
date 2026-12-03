@@ -20,9 +20,13 @@ class EngineProgress {
 
 /// A command the page or the worker refused.
 class EngineException implements Exception {
-  EngineException(this.command, this.message);
+  EngineException(this.command, this.message, {this.diagnostics});
   final String command;
   final String message;
+
+  /// Where the worker failed: the error's name, its stack and the IndexedDB databases the worker opened. Shown behind the message, so
+  /// a screenshot of the error says which store or call failed.
+  final String? diagnostics;
 
   @override
   String toString() => '$message ($command)';
@@ -181,7 +185,7 @@ class AztecEngine with WidgetsBindingObserver {
         if (message['ok'] == true) {
           completer.complete(message['result']);
         } else {
-          completer.completeError(EngineException(message['cmd'] as String, message['error'] as String? ?? 'unknown error'));
+          completer.completeError(EngineException(message['cmd'] as String, message['error'] as String? ?? 'unknown error', diagnostics: _diagnostics(message)));
         }
       case 'progress':
         _progress.add(EngineProgress(message['phase'] as String, message['detail'] as String?));
@@ -196,6 +200,18 @@ class AztecEngine with WidgetsBindingObserver {
         if (_logs.length > 400) _logs.removeRange(0, 100);
         if (message['level'] != 'debug') debugPrint('[engine] $line');
     }
+  }
+
+  /// `Name · idb: keyval-store@12s · first stack lines`, from a failed result of the worker.
+  static String? _diagnostics(Map<String, dynamic> message) {
+    final stack = ((message['stack'] as String?) ?? '').split('\n').where((l) => l.trim().isNotEmpty).take(4).map((l) => l.trim()).join(' | ');
+    final idb = (message['idb'] as List<dynamic>?)?.join(', ');
+    final parts = [
+      if ((message['errorName'] as String?)?.isNotEmpty ?? false) message['errorName'] as String,
+      if (idb != null && idb.isNotEmpty) 'idb: $idb',
+      if (stack.isNotEmpty) stack,
+    ];
+    return parts.isEmpty ? null : parts.join(' · ');
   }
 
   void _toPage(Map<String, Object?> message) {

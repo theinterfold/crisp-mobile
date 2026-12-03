@@ -446,7 +446,16 @@ function start() {
       const result = await fn(args ?? {})
       post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result })
     } catch (error: any) {
-      post({ type: 'result', id, cmd, ok: false, wallMs: Math.round(performance.now() - t0), error: String(error?.message ?? error), stack: String(error?.stack ?? '') })
+      post({
+        type: 'result',
+        id,
+        cmd,
+        ok: false,
+        wallMs: Math.round(performance.now() - t0),
+        error: String(error?.message ?? error),
+        stack: String(error?.stack ?? ''),
+        errorName: String(error?.name ?? ''),
+      })
     }
   }
 }

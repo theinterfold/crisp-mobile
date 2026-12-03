@@ -238,6 +238,9 @@ class RegistrationSession extends ChangeNotifier {
   String? url;
   bool bridgeConnected = false;
   String? error;
+
+  /// Where the engine failed, when [error] came from it (see `EngineException.diagnostics`).
+  String? errorDetail;
   String? txHash;
   SlotKey? slot;
   final stopwatch = Stopwatch();
@@ -259,6 +262,7 @@ class RegistrationSession extends ChangeNotifier {
     if (_cancelled) return;
     debugPrint('[polls] registration failed: $cause');
     error = '$cause';
+    errorDetail = cause is EngineException ? cause.diagnostics : null;
     _set(RegistrationStep.failed, 'Registration stopped');
   }
 
@@ -421,6 +425,7 @@ class CastSession extends ChangeNotifier {
   /// When the work [detail] names began, while it is one of the engine's start-up parts; `null` otherwise.
   DateTime? detailSince;
   String? error;
+  String? errorDetail;
   String? txHash;
   final stopwatch = Stopwatch();
 
@@ -451,6 +456,7 @@ class CastSession extends ChangeNotifier {
     } catch (cause) {
       debugPrint('[polls] cast failed: $cause');
       error = '$cause';
+      errorDetail = cause is EngineException ? cause.diagnostics : null;
       notifyListeners();
     } finally {
       stopwatch.stop();

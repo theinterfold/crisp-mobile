@@ -291,7 +291,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     ];
     return [
       if (!failed) (s.detailSince == null ? Text(s.detail, style: AppText.bodyMuted) : ElapsedText(s.detail, since: s.detailSince!, style: AppText.bodyMuted)),
-      if (failed) Notice(error: _registrationError(s.error ?? 'Registration stopped.')),
+      if (failed) Notice(error: _registrationError(s.error ?? 'Registration stopped.', s.errorDetail)),
       const SizedBox(height: 8),
       if (!failed)
         for (final (step, label) in steps)
@@ -316,9 +316,9 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     ];
   }
 
-  UiError _registrationError(String message) {
+  UiError _registrationError(String message, String? detail) {
     final described = describeError(message.contains('PollBlocked') ? PollBlocked(message) : Exception(message));
-    return UiError('Registration stopped', message, tone: described.tone, detail: null);
+    return UiError('Registration stopped', message, tone: described.tone, detail: detail);
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -410,7 +410,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ]),
         const SizedBox(height: 8),
         if (failed)
-          Notice(error: _castError(s.error!), onRetry: () => _startCast(s.option))
+          Notice(error: _castError(s.error!, s.errorDetail), onRetry: () => _startCast(s.option))
         else
           Text(
             done
@@ -447,7 +447,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     );
   }
 
-  UiError _castError(String message) => UiError('The vote stopped', message, tone: ErrorTone.negative);
+  UiError _castError(String message, String? detail) => UiError('The vote stopped', message, tone: ErrorTone.negative, detail: detail);
 }
 
 /// A stopwatch that ticks once a second.

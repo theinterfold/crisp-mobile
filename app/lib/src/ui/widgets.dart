@@ -259,7 +259,7 @@ class Notice extends StatelessWidget {
           Text(error.message, style: AppText.body),
           if (!warning && error.detail != null && error.detail != error.message) ...[
             const SizedBox(height: 8),
-            Text(error.detail!, style: AppText.monoMeta, maxLines: 4, overflow: TextOverflow.ellipsis),
+            Text(error.detail!, style: AppText.monoMeta, maxLines: 10, overflow: TextOverflow.ellipsis),
           ],
           if (extra != null) ...[const SizedBox(height: 8), extra!],
           if (onRetry != null) ...[
