@@ -66,6 +66,20 @@ export function checkAztecNetwork(network: unknown): AztecNetwork | undefined {
   throw new Error(`The Aztec network to bind the ZKPassport proof to must be aztec or aztec_testnet, not ${JSON.stringify(network)}.`)
 }
 
+/**
+ * The ZKPassport SDK's verifier migrates its CRS cache once per origin: it deletes the IndexedDB database `keyval-store` (unless
+ * localStorage says the migration ran) before it first verifies. bb.js keeps the Grumpkin SRS of the engine's worker in that same
+ * database (idb-keyval) and holds a connection to it that never closes, so the delete blocks or races the worker's open, and the SDK's
+ * verification and the registration hang or fail. This origin has nothing to migrate, so mark the migration as done before the SDK runs.
+ */
+function keepBbCache() {
+  try {
+    localStorage.setItem('__zkpassport_bb_version', 'v5')
+  } catch {
+    // No localStorage: the SDK skips the migration as well.
+  }
+}
+
 export type PassportArgs = {
   domain: string
   /** The round's scope: the L1 program's `scopeOf(e3Id)`. */
@@ -92,6 +106,7 @@ let active: { zkPassport: ZKPassport; requestId: string; connected: boolean } | 
 export async function startPassportRequest(args: PassportArgs, emit: (event: Json) => void): Promise<{ url: string; requestId: string }> {
   cancelPassportRequest()
   const aztecNetwork = checkAztecNetwork(args.aztecNetwork)
+  keepBbCache()
   // Dynamic on purpose: the SDK is large and only voters who register load it.
   const { ZKPassport, NullifierType } = await import('@zkpassport/sdk')
   const zkPassport = new ZKPassport(args.domain)

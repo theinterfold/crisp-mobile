@@ -123,9 +123,17 @@ type Session = { node: any; wallet: any; address: any; fee: { paymentMethod: any
 let session: Session | undefined
 let client: CrispAztec | undefined
 
-async function connect(args: Json): Promise<Json> {
+/** The connect in flight: one PXE owns the persistent store, so a second `connect` waits for the first instead of opening another. */
+let connecting: Promise<Json> | undefined
+
+function connect(args: Json): Promise<Json> {
   if (!config) throw new Error('init first')
-  if (session && client) return { address: session.address.toString(), cached: true }
+  if (session && client) return Promise.resolve({ address: session.address.toString(), cached: true })
+  connecting ??= openSession(args).finally(() => (connecting = undefined))
+  return connecting
+}
+
+async function openSession(args: Json): Promise<Json> {
   const timings: Record<string, number> = {}
   connectStep('Starting the Aztec engine')
   const mods = await timed('import_modules', timings, async () => {
@@ -189,7 +197,7 @@ async function connect(args: Json): Promise<Json> {
       stop: () => wallet.stop(),
     }
     connectStep('Connecting to the poll contract')
-    client = await timed('crisp_connect', timings, () => mods.passport.CrispAztec.connect(session as never, config!.aztecContract))
+    client = await timed('crisp_connect', timings, async () => (await import('./register')).connectCrispAztec(session as never, config!.aztecContract))
   } catch (error) {
     session = undefined
     client = undefined
@@ -244,10 +252,7 @@ async function register(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
   progress('preparing', 'Preparing the registration')
-  const sent = await timed('register_total', timings, async () => {
-    const { registerWithZkPassport } = await import('./register')
-    return registerWithZkPassport(client, { e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof })
-  })
+  const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
   return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
 }
 

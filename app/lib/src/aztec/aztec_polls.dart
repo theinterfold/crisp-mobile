@@ -357,7 +357,7 @@ class RegistrationSession extends ChangeNotifier {
         {
           'e3Id': poll.e3Id.toString(),
           'slot': slot!.address,
-          'proof': {'proof': proof['proof'], 'vkeyHash': proof['vkeyHash']},
+          'proof': {'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
         },
         const Duration(minutes: 20),
       );

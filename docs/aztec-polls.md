@@ -36,6 +36,12 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   the previous artifact. `web/src/register.ts` registers with the artifact of the deployed build
   (`web/src/zkpassport-registry/`, pinned to a zkpassport-packages commit), which
   `registerZKPassportRegistry` accepts only when its class is the registry's current class on the node.
+  The CrispAztec of the board differs from the one `@crisp-e3/aztec` 0.29.0 bundles in its class and in the proof capsule
+  (`vk ‖ proof ‖ public_inputs ‖ circuit_version`), so `register.ts` connects with the vendored artifact of CRISP PR #27
+  and builds that capsule.
+- The ZKPassport SDK deletes the IndexedDB database `keyval-store` once per origin; bb.js keeps the worker's Grumpkin
+  SRS in it. The page marks the SDK's migration as done (`keepBbCache`), because the delete blocks on the worker's open
+  connection and hangs the SDK's verification, or races the worker's open.
 - The Aztec account keys (`secret`, `salt`, `signingKey`) and one EVM slot key per poll are in the OS
   keystore (`flutter_secure_storage`). The engine receives the account keys at start.
 - Ethereum reads (board, Interfold, program, IPFS metadata) run in the page with viem. The list shows
@@ -47,11 +53,11 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 1. The app reads the poll and its rules from Ethereum, and the round from Aztec's public logs.
 2. The engine builds the same request as `crisp-signal/app/src/lib/zkpassport.ts`: domain
    `poll.theinterfold.com`, the program's `scopeOf(e3Id)`, `compressed` mode, `NON_SALTED`
-   identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`.
-   By default the proof is bound to the Aztec account only. `AztecPollConfig.zkPassportAztecNetwork` (`aztec_testnet` or `aztec`)
-   adds `bind(chain, ...)`; set it only when the deployed `CrispAztec` vendors a ZKPassport verifier with chain binding. Older
-   verifiers commit to `user_address` alone, and a chain-bound proof fails with "param commitment mismatch" (the deployed contracts
-   of 0.29.0 are of that kind). An unknown value is refused.
+   identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`, `bind(chain, <Aztec network>)`.
+   The proof is bound to the Aztec account and to the network (`bind(chain, aztec_testnet)`):
+   `AztecPollConfig.zkPassportAztecNetwork` is `aztec_testnet`, which the CrispAztec of the board (CRISP PR #27)
+   verifies. Null binds the account only, for a contract with an older verifier (it commits to `user_address`
+   alone, and a chain-bound proof fails with "param commitment mismatch"). An unknown value is refused.
 3. `url_launcher` opens `request.url` (`https://zkpassport.id/r?...`) as a universal link. The
    request carries the return link `crispvote://passport`. The scheme is in `Info.plist` and the
    Android manifest. The link only brings the app to the front.
@@ -97,7 +103,7 @@ The staging counter is used before staging, as in the web app.
 
 Use the poll web app's flow (`CreatePoll.tsx`): pin the metadata (`crisp-signal/poll@1`) to IPFS,
 approve the fee token (MockUSDC), then call `createPoll` of the board
-`0x0faB5C8fBBBb45E26bf4eedaB5Cc1a15e4223AA3` (Sepolia). Rules for the test poll: 2 options,
+`0x9F2b02cacCC113F330d9803a118BD2E46F62BfA0` (Sepolia). Rules for the test poll: 2 options,
 `minAge` 18, `allowMockDocuments` false, `nationalityMode` 0, parameter set 4 (insecure-64),
 committee size 0 (minimum), crypto config id `0xd76c4f52…07f4`. The input window must start at least
 2916 s after the request (936 randomness + 180 sortition + 1800 DKG). Watch for `KeyPublished` on
