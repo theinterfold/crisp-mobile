@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //
 // The ZKPassport request of a poll, as the poll web app makes it (crisp-signal/app/src/lib/zkpassport.ts): the same domain, scope, rules
-// and binding to the voter's Aztec address; the same choice of the outer proof. The official SDK runs here, so the encrypted bridge
+// and binding to the voter's Aztec address and Aztec network; the same choice of the outer proof. The official SDK runs here, so the encrypted bridge
 // protocol is the official one. The request URL (`https://zkpassport.id/r?...`) is opened by the host as a universal link into the
 // ZKPassport app, with a return link back to this app.
 import type { ProofResult, ZKPassport } from '@zkpassport/sdk'
@@ -52,6 +52,15 @@ export function selectOuterProof(proofs: ProofResult[], expected: { subproofs: 4
   return { proof: outer.proof, vkeyHash: outer.vkeyHash, name: outer.name, version: outer.version }
 }
 
+/** The Aztec networks a ZKPassport proof can be bound to: the ones ZKPassport has a registry of certificate roots on. */
+export type AztecNetwork = 'aztec' | 'aztec_testnet'
+
+/** Fails closed on a missing or unknown network: an unbound proof is made against Ethereum mainnet's roots, which Aztec's registries lack. */
+export function checkAztecNetwork(network: unknown): AztecNetwork {
+  if (network === 'aztec' || network === 'aztec_testnet') return network
+  throw new Error(`The Aztec network to bind the ZKPassport proof to must be aztec or aztec_testnet, not ${JSON.stringify(network) ?? 'missing'}.`)
+}
+
 export type PassportArgs = {
   domain: string
   /** The round's scope: the L1 program's `scopeOf(e3Id)`. */
@@ -61,6 +70,8 @@ export type PassportArgs = {
   purpose: string
   /** The voter's Aztec account: the proof is bound to it, and it sends `register`. */
   aztecAddress: string
+  /** The Aztec network the proof is bound to, so the phone proves against the roots live in that network's ZKPassport registry. */
+  aztecNetwork: AztecNetwork
   circuitsVersion: string
   /** Where the ZKPassport app sends the user back to, a link of this app. */
   returnDeepLink: string
@@ -75,6 +86,7 @@ let active: { zkPassport: ZKPassport; requestId: string; connected: boolean } | 
  */
 export async function startPassportRequest(args: PassportArgs, emit: (event: Json) => void): Promise<{ url: string; requestId: string }> {
   cancelPassportRequest()
+  const aztecNetwork = checkAztecNetwork(args.aztecNetwork)
   // Dynamic on purpose: the SDK is large and only voters who register load it.
   const { ZKPassport, NullifierType } = await import('@zkpassport/sdk')
   const zkPassport = new ZKPassport(args.domain)
@@ -97,7 +109,7 @@ export async function startPassportRequest(args: PassportArgs, emit: (event: Jso
   if (rules.nationalityMode === NATIONALITY.Out) query = query.out('nationality', rules.countries as never)
 
   if (!/^0x[0-9a-fA-F]+$/.test(args.aztecAddress)) throw new Error('The Aztec address is not hex.')
-  const request = query.bind('user_address', args.aztecAddress as `0x${string}`).done()
+  const request = query.bind('user_address', args.aztecAddress as `0x${string}`).bind('chain', aztecNetwork).done()
   active = { zkPassport, requestId: request.requestId, connected: false }
 
   request.onBridgeConnect(() => {

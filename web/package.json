@@ -21,8 +21,8 @@
     "@crisp-e3/aztec": "0.29.0",
     "@crisp-e3/sdk": "0.29.0",
     "@zkpassport/aztec": "0.1.0-beta.0",
-    "@zkpassport/sdk": "0.21.0",
-    "@zkpassport/utils": "0.40.0",
+    "@zkpassport/sdk": "0.23.0-beta.3",
+    "@zkpassport/utils": "0.43.0-beta.0",
     "viem": "^2.38.6"
   },
   "devDependencies": {

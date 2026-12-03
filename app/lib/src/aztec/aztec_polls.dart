@@ -235,6 +235,7 @@ class RegistrationSession extends ChangeNotifier {
       'validitySeconds': requirements['validitySeconds'],
       'purpose': 'Check you are eligible to vote in "${poll.title}"',
       'aztecAddress': address,
+      'aztecNetwork': _polls.config.aztecNetwork,
       'circuitsVersion': requirements['circuitsVersion'],
       'returnDeepLink': _polls.config.returnLink,
     });

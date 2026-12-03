@@ -14,6 +14,7 @@ class AztecPollConfig {
     this.ipfsGateway = 'https://ivory-dark-lion-433.mypinata.cloud/ipfs/',
     this.zkPassportDomain = 'poll.theinterfold.com',
     this.returnLink = 'crispvote://passport',
+    this.zkPassportAztecNetwork,
   });
 
   final String serverUrl;
@@ -32,6 +33,30 @@ class AztecPollConfig {
 
   /// The domain the `CrispAztec` contract was deployed with. ZKPassport shows it to voters and derives the proof's identifier from it.
   final String zkPassportDomain;
+
+  /// Optional explicit Aztec network (`aztec_testnet` or `aztec`) the ZKPassport proof is bound to. Unset, it follows [chainId], the L1 of
+  /// the Aztec network: see [aztecNetwork].
+  final String? zkPassportAztecNetwork;
+
+  /// The Aztec network the ZKPassport request binds the proof to, so the ZKPassport app proves against the certificate roots live in
+  /// that network's registry: the explicit [zkPassportAztecNetwork], else `aztec_testnet` for L1 Sepolia and `aztec` for L1 Ethereum.
+  /// Anything else throws; an unbound proof uses Ethereum mainnet's roots, which the registry on Aztec does not hold.
+  String get aztecNetwork {
+    final explicit = zkPassportAztecNetwork;
+    if (explicit != null) {
+      if (explicit == 'aztec' || explicit == 'aztec_testnet') return explicit;
+      throw StateError(
+        'zkPassportAztecNetwork must be aztec or aztec_testnet, not "$explicit".',
+      );
+    }
+    return switch (chainId) {
+      11155111 => 'aztec_testnet',
+      1 => 'aztec',
+      _ => throw StateError(
+        'L1 chain $chainId has no ZKPassport Aztec network. Set zkPassportAztecNetwork.',
+      ),
+    };
+  }
 
   /// The link the ZKPassport app opens when the voter is done: it brings this app to the front.
   final String returnLink;
