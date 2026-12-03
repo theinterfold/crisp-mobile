@@ -2,7 +2,12 @@
 //
 // The last 60 steps the engine worker took, with the seconds since it started: a failed command returns them, so an error shown on a phone says
 // how far the command got (the error alone often does not: a dependency may reject with `null`).
-const steps: string[] = []
+//
+// The worker's module graph can be evaluated more than once in WKWebView (see worker.ts: the entry chunk is imported again by its own
+// dynamic chunks), and each evaluation would keep its own list, so the dynamic chunks' marks (register.ts, the ACVM shim) would never reach
+// the evaluation that reports them. The list therefore lives on the worker's global.
+const shared = globalThis as unknown as { crispTrace?: string[] }
+const steps: string[] = (shared.crispTrace ??= [])
 
 export function mark(step: string) {
   steps.push(`${Math.round(performance.now() / 1000)}s ${step}`)

@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../web"
 if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi
 npm run typecheck
 npm run build
+node ../scripts/check-worker-idb.mjs
 rm -rf ../app/assets/web
 mkdir -p ../app/assets/web
 cp -R dist/. ../app/assets/web/

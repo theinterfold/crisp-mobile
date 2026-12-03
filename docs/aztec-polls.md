@@ -39,6 +39,14 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   The CrispAztec of the board differs from the one `@crisp-e3/aztec` 0.29.0 bundles in its class and in the proof capsule
   (`vk ‖ proof ‖ public_inputs ‖ circuit_version`), so `register.ts` connects with the vendored artifact of CRISP PR #27
   and builds that capsule.
+- The native prover patch (`Barretenberg.new`, `web/src/native-bb.ts`) runs when that module loads, in every evaluation of the worker: in
+  WKWebView the worker's entry chunk is evaluated twice (the dynamic chunks import it again), and the PXE's prover uses the second copy,
+  which an install in `start()` left unpatched. That copy proved in WASM inside the WebView, with bb.js's IndexedDB SRS cache; the
+  failures "Attempt to get a record from database without an in-progress transaction" and "rejected with null" came from there. The
+  worker's trace list and bbapi statistics live on the worker's global for the same reason. A ClientIVC proof of an empty transaction
+  takes 2.3 s natively (13 s in WASM) on the simulator.
+- `scripts/check-worker-idb.mjs` (run by `build-web.sh`) fails the build if any chunk the worker loads mentions IndexedDB, and in the
+  worker's bundle `idb-keyval` is replaced by a module that throws.
 - The engine worker uses no IndexedDB: bb.js's `GrumpkinCrs` caches the SRS in it (idb-keyval, a connection kept for the worker's
   life, which WebKit can drop while iOS suspends the app), so `native-bb.ts` downloads the Grumpkin points itself (HTTP cache).
   A failed command returns the error's name, the last steps the worker took (`trace.ts`) and its stack; the app shows them behind the

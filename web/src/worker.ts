@@ -10,7 +10,7 @@ import type { CastArguments, InputAttestation } from '@crisp-e3/aztec'
 import type { CrispAztec } from '@crisp-e3/aztec/passport'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
-import { bbCalls, onBbCall, useNativeBarretenberg } from './native-bb'
+import { bbCalls, onBbCall } from './native-bb'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -469,7 +469,6 @@ function start() {
   self.addEventListener('error', (e) => onLog('error', [`worker error ${e.message} @ ${e.filename}:${e.lineno}`]))
   self.addEventListener('unhandledrejection', (e) => onLog('error', [`unhandledrejection ${e.reason?.stack ?? e.reason}`]))
 
-  useNativeBarretenberg((message) => console.info(`[bb.js] ${message}`))
 
   // Phases of a transaction, from what the prover is doing: the host shows them as steps.
   let chonkStarted = 0
