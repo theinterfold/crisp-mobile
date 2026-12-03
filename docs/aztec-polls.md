@@ -29,6 +29,9 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   worker, account, poll contract). Registration and voting share that start, or start it again if it
   failed. While it runs, the step and its elapsed time show (`StartStep`; the worker reports
   `connect` progress events).
+- The Sepolia ballot proof peaks at about 4 GiB, so while one is made the app stops the engine (the WebView:
+  about 340 MB of footprint idle on the simulator, plus the GPU process) and starts it again afterwards
+  (`BallotProving`, `AztecEngine.pause` / `resume`). Polls reads wait meanwhile.
 - The ZKPassport registry was upgraded on 2 Dec 2025, and `@zkpassport/aztec` 0.1.0-beta still bundles
   the previous artifact. `web/src/register.ts` registers with the artifact of the deployed build
   (`web/src/zkpassport-registry/`, pinned to a zkpassport-packages commit), which
