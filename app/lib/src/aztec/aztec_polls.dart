@@ -40,6 +40,18 @@ class ServerWiring {
   final int stagingMaxRequests;
 }
 
+/// The part of the engine start that is running ("Starting the Aztec engine"), and since when.
+class StartStep {
+  StartStep(this.label, {this.note}) : since = DateTime.now();
+  final String label;
+  final DateTime since;
+
+  /// Something to keep saying while later parts run, such as the wallet store falling back to memory.
+  final String? note;
+
+  String get text => note == null ? label : '$label ($note)';
+}
+
 /// The poll flow: polls from Ethereum, rounds from Aztec's public logs, registration with ZKPassport and ballots on Aztec.
 /// Everything that touches Aztec runs in the [AztecEngine]; the ballot's proofs are made by `crisp_core`.
 class AztecPolls {
@@ -47,7 +59,17 @@ class AztecPolls {
       : secrets = secrets ?? AztecSecrets(),
         memory = memory ?? PollMemoryStore(),
         server = CrispServer(config.serverUrl, client: client),
-        _http = client ?? http.Client();
+        _http = client ?? http.Client() {
+    engine.onStopped = _forgetEngine;
+  }
+
+  /// The engine was torn down: its account, worker and wallet are gone, and the next [connect] makes them again.
+  void _forgetEngine() {
+    _workerReady = false;
+    _address = null;
+    _connecting = null;
+    step.value = null;
+  }
 
   final AztecPollConfig config;
   final AztecEngine engine;
@@ -60,6 +82,22 @@ class AztecPolls {
   bool _workerReady = false;
   String? _address;
   Future<String>? _connecting;
+
+  /// The part of the engine start that is running; `null` when none is. The engine starts when the app opens (see [connect]).
+  final step = ValueNotifier<StartStep?>(null);
+
+  /// Why the last engine start failed; the next [connect] starts it again.
+  Object? startError;
+  String? _note;
+
+  void _setStep(String label) {
+    if (label.startsWith('The wallet store did not open')) {
+      _note = 'the wallet store did not open; using a temporary one';
+      step.value = StartStep(label);
+    } else {
+      step.value = StartStep(label, note: _note);
+    }
+  }
 
   Future<Deployment> deployment() async {
     final cached = _deployment;
@@ -89,6 +127,7 @@ class AztecPolls {
 
   Future<void> _initWorker() async {
     if (_workerReady) return;
+    await engine.ensureStarted();
     final deployment = await this.deployment();
     await engine.call('init', {'nodeUrl': config.aztecNodeUrl, 'aztecContract': deployment.aztecContract, 'interfold': deployment.interfold});
     _workerReady = true;
@@ -101,23 +140,50 @@ class AztecPolls {
   }
 
   /// Starts the embedded wallet (the PXE) with this phone's Aztec account and returns the account's address. The first start makes the
-  /// account and keeps its keys in the OS keystore.
-  Future<String> connect({void Function(String)? onStatus}) => _connecting ??= _connect(onStatus).catchError((Object error) {
-        _connecting = null;
-        throw error;
-      });
+  /// account and keeps its keys in the OS keystore. The app calls it when it opens, so the engine is ready before a registration or a vote
+  /// needs it; those call it again and share that start (or retry it, if it failed). [onStep] hears the part that is running.
+  Future<String> connect({void Function(StartStep)? onStep}) async {
+    void relay() {
+      final current = step.value;
+      if (current != null) onStep!(current);
+    }
 
-  Future<String> _connect(void Function(String)? onStatus) async {
+    if (onStep != null) {
+      step.addListener(relay);
+      relay();
+    }
+    try {
+      return await (_connecting ??= _connect().catchError((Object error) {
+        _connecting = null;
+        startError = error;
+        throw error;
+      }));
+    } finally {
+      if (onStep != null) step.removeListener(relay);
+    }
+  }
+
+  Future<String> _connect() async {
     if (_address != null) return _address!;
-    // The engine's proofs are made by the native Barretenberg, which needs the SRS before the first one.
-    await Srs.ensure(onStatus: onStatus);
-    await _initWorker();
-    final keys = await secrets.account();
-    final result = await engine.call('connect', {'account': keys?.toJson()}, const Duration(minutes: 5));
-    final generated = result['generatedAccount'] as Map<String, dynamic>?;
-    if (generated != null) await secrets.saveAccount(AztecAccountKeys.fromJson(generated));
-    debugPrint('[polls] aztec account ${result['address']} (persistent store: ${result['persistent']}, ${result['timings']})');
-    return _address = result['address'] as String;
+    startError = null;
+    _note = null;
+    final parts = engine.progress.where((p) => p.phase == 'connect').listen((p) => _setStep(p.detail ?? 'Starting the Aztec engine'));
+    try {
+      // The engine's proofs are made by the native Barretenberg, which needs the SRS before the first one.
+      _setStep('Checking the proving parameters');
+      await Srs.ensure(onStatus: _setStep);
+      _setStep('Starting the Aztec engine');
+      await _initWorker();
+      final keys = await secrets.account();
+      final result = await engine.call('connect', {'account': keys?.toJson()}, const Duration(minutes: 5));
+      final generated = result['generatedAccount'] as Map<String, dynamic>?;
+      if (generated != null) await secrets.saveAccount(AztecAccountKeys.fromJson(generated));
+      debugPrint('[polls] aztec account ${result['address']} (persistent store: ${result['persistent']}, ${result['timings']})');
+      return _address = result['address'] as String;
+    } finally {
+      await parts.cancel();
+      step.value = null;
+    }
   }
 
   Future<ServerWiring> serverWiring() async {
@@ -165,6 +231,9 @@ class RegistrationSession extends ChangeNotifier {
   RegistrationStep step = RegistrationStep.preparing;
   String detail = 'Starting the Aztec engine';
 
+  /// When the work [detail] names began, while it is one of the engine's start-up parts; `null` otherwise.
+  DateTime? detailSince;
+
   /// The ZKPassport request link (`https://zkpassport.id/r?...`).
   String? url;
   bool bridgeConnected = false;
@@ -179,9 +248,10 @@ class RegistrationSession extends ChangeNotifier {
 
   bool get active => step != RegistrationStep.done && step != RegistrationStep.failed;
 
-  void _set(RegistrationStep next, String text) {
+  void _set(RegistrationStep next, String text, {DateTime? since}) {
     step = next;
     detail = text;
+    detailSince = since;
     notifyListeners();
   }
 
@@ -214,7 +284,7 @@ class RegistrationSession extends ChangeNotifier {
     if (status.isRegistered(key.address)) throw PollBlocked('This phone is already registered for the poll.');
 
     _set(RegistrationStep.preparing, 'Preparing your Aztec account and the prover');
-    final address = await _polls.connect(onStatus: (m) => _set(RegistrationStep.preparing, m));
+    final address = await _polls.connect(onStep: (s) => _set(RegistrationStep.preparing, s.text, since: s.since));
     final rules = await _polls.engine.call('checkRules', {
       'nationalityMode': poll.rules.nationalityMode.index,
       'countries': poll.rules.countries,
@@ -347,6 +417,9 @@ class CastSession extends ChangeNotifier {
 
   CastStep step = CastStep.check;
   String detail = 'Starting';
+
+  /// When the work [detail] names began, while it is one of the engine's start-up parts; `null` otherwise.
+  DateTime? detailSince;
   String? error;
   String? txHash;
   final stopwatch = Stopwatch();
@@ -359,9 +432,10 @@ class CastSession extends ChangeNotifier {
 
   bool get active => error == null && step != CastStep.done;
 
-  void _enter(CastStep next, String text) {
+  void _enter(CastStep next, String text, {DateTime? since}) {
     step = next;
     detail = text;
+    detailSince = since;
     startedAt.putIfAbsent(next, () => stopwatch.elapsed);
     debugPrint('[polls] cast ${next.name}: $text (${stopwatch.elapsed.inSeconds}s)');
     notifyListeners();
@@ -419,7 +493,7 @@ class CastSession extends ChangeNotifier {
       throw PollBlocked("The committee key the server returned does not match the poll's on-chain commitment. Not voting.");
     }
 
-    await polls.connect(onStatus: (m) => _enter(CastStep.check, m));
+    await polls.connect(onStep: (s) => _enter(CastStep.check, s.text, since: s.since));
     final onChain = await polls.engine.call('roundOnChain', {'e3Id': e3Id.toString(), 'slot': key.address}, const Duration(minutes: 3));
     final round = onChain['round'] as Map<String, dynamic>?;
     if (round == null) throw PollBlocked('The round is not open on Aztec yet.');

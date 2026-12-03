@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show Uint64List;
 
 import 'config.dart';
@@ -62,6 +63,12 @@ class RoundSummary {
 
   /// The chain's clock, in seconds.
   final int now;
+}
+
+/// How many Ethereum ballots are being made. The Sepolia ballot's proofs peak at about 4 GiB of the app's memory, so the app frees what
+/// it can meanwhile: it stops the Aztec engine's WebView and starts it again afterwards (see `HomePage`).
+abstract final class BallotProving {
+  static final count = ValueNotifier<int>(0);
 }
 
 /// One step of casting a ballot: `step` of `total`, with a label.
@@ -196,6 +203,20 @@ class VoteFlow {
 
   /// Encrypt, sign and prove a ballot for `option`, then hand it to the server.
   Future<SentBallot> castVote({
+    required RoundView round,
+    required VoterKey voter,
+    required int option,
+    required void Function(VoteProgress) onProgress,
+  }) async {
+    BallotProving.count.value++;
+    try {
+      return await _castVote(round: round, voter: voter, option: option, onProgress: onProgress);
+    } finally {
+      BallotProving.count.value--;
+    }
+  }
+
+  Future<SentBallot> _castVote({
     required RoundView round,
     required VoterKey voter,
     required int option,

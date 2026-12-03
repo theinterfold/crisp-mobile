@@ -53,9 +53,13 @@ class AztecEngine with WidgetsBindingObserver {
   final _sockets = <int, WebSocket>{};
   var _nextId = 1;
   Future<void>? _starting;
-  final _pageReady = Completer<void>();
-  final _workerReady = Completer<void>();
+  var _pageReady = Completer<void>();
+  var _workerReady = Completer<void>();
   LoopbackServer? _server;
+  Completer<void>? _paused;
+
+  /// Called when [pause] has torn the engine down: whatever the host remembers of its state (the account, the worker's init) is gone.
+  VoidCallback? onStopped;
 
   /// What the engine reports while a command runs.
   Stream<EngineProgress> get progress => _progress.stream;
@@ -69,11 +73,46 @@ class AztecEngine with WidgetsBindingObserver {
   /// The origin of the WebView, which its IndexedDB and OPFS belong to.
   String get origin => 'http://127.0.0.1:${_server?.port}';
 
-  /// Starts the loopback server and the WebView, and waits for the page. Safe to call again.
-  Future<void> ensureStarted() => _starting ??= _start().catchError((Object error) {
-        _starting = null;
-        throw error;
-      });
+  /// Starts the loopback server and the WebView, and waits for the page. Safe to call again. While the engine is [pause]d it waits for
+  /// [resume] and then starts.
+  Future<void> ensureStarted() {
+    final paused = _paused;
+    if (paused != null) return paused.future.then((_) => ensureStarted());
+    return _starting ??= _start().catchError((Object error) {
+      _starting = null;
+      throw error;
+    });
+  }
+
+  /// Tears the engine down (the WebView, its page and worker, the loopback server) to give its memory back, for a job that needs all of
+  /// it: the Ethereum ballot proof. Commands in flight fail; [ensureStarted] waits until [resume], then starts the engine again, which
+  /// reopens the persistent PXE store.
+  Future<void> pause() async {
+    if (_paused != null) return;
+    _paused = Completer<void>();
+    _starting = null;
+    for (final completer in _pending.values) {
+      if (!completer.isCompleted) completer.completeError(StateError('The engine was paused for a ballot proof.'));
+    }
+    _pending.clear();
+    for (final socket in _sockets.values) {
+      unawaited(socket.close().catchError((Object _) {}));
+    }
+    _sockets.clear();
+    controller.value = null;
+    await _server?.stop();
+    _server = null;
+    _pageReady = Completer<void>();
+    _workerReady = Completer<void>();
+    onStopped?.call();
+  }
+
+  /// Lets the engine start again after [pause].
+  void resume() {
+    final paused = _paused;
+    _paused = null;
+    if (paused != null && !paused.isCompleted) paused.complete();
+  }
 
   Future<void> _start() async {
     final server = LoopbackServer(onControl: kDebugMode || const bool.fromEnvironment('ENGINE_CTL') ? _control : null);
@@ -90,6 +129,10 @@ class AztecEngine with WidgetsBindingObserver {
       await platform.setInspectable(true);
     }
     await web.loadRequest(Uri.parse('http://127.0.0.1:${server.port}/index.html'));
+    if (_paused != null) {
+      await server.stop();
+      throw StateError('The engine was paused for a ballot proof.');
+    }
     controller.value = web;
     await _pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
     await call('l1.init', {

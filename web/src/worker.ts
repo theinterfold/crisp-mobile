@@ -110,8 +110,14 @@ async function roundLogs(args: Json): Promise<Json> {
 // The Aztec session (mirrors crisp-signal/app/src/lib/aztec.ts `createSession`)
 // ---------------------------------------------------------------------------------------------------------------
 
-/** How long the persistent PXE store may take to open before the engine falls back to memory. */
-const STORE_OPEN_TIMEOUT_MS = 45_000
+/**
+ * How long the persistent PXE store may take to open before the engine falls back to memory. A store a crashed WebView still holds never
+ * opens, and the fallback only costs a fresh sync (the account's keys are the host's), so a stuck open is not worth a long wait.
+ */
+const STORE_OPEN_TIMEOUT_MS = 15_000
+
+/** The part of `connect` that is running, shown by the host ("Starting the Aztec engine"). */
+const connectStep = (label: string) => progress('connect', label)
 
 type Session = { node: any; wallet: any; address: any; fee: { paymentMethod: any }; rollupVersion: number; l1ChainId: number; stop: () => Promise<void> }
 let session: Session | undefined
@@ -121,6 +127,7 @@ async function connect(args: Json): Promise<Json> {
   if (!config) throw new Error('init first')
   if (session && client) return { address: session.address.toString(), cached: true }
   const timings: Record<string, number> = {}
+  connectStep('Starting the Aztec engine')
   const mods = await timed('import_modules', timings, async () => {
     const [fee, contracts, bn254, constants, fpcMod, wallets, kv, passport] = await Promise.all([
       import('@aztec-labs/aztec.js/fee'),
@@ -143,6 +150,7 @@ async function connect(args: Json): Promise<Json> {
   // The PXE keeps its notes and synced state in the WebView's OPFS, so a restart of the app starts from where it stopped. A WebView
   // without OPFS gets an in-memory store: slower to start, otherwise the same.
   let persistent = true
+  connectStep('Opening the wallet store')
   const wallet = await timed('wallet_create_pxe', timings, async () => {
     const memory = async () =>
       mods.wallets.EmbeddedWallet.create(node, { ephemeral: true, pxe: { proverEnabled: true, store: await mods.kv.openTmpStore(true) } })
@@ -155,10 +163,12 @@ async function connect(args: Json): Promise<Json> {
     } catch (error) {
       console.warn(`persistent PXE store unavailable (${error}); using memory`)
       persistent = false
+      connectStep('The wallet store did not open; using a temporary one')
       return await memory()
     }
   })
   try {
+    connectStep('Creating your Aztec account')
     const account = await timed('create_account', timings, () =>
       wallet.createSchnorrInitializerlessAccount(Fr.fromHexString(keys.secret), Fr.fromHexString(keys.salt), Fq.fromHexString(keys.signingKey)),
     )
@@ -178,6 +188,7 @@ async function connect(args: Json): Promise<Json> {
       l1ChainId: await node.getChainId(),
       stop: () => wallet.stop(),
     }
+    connectStep('Connecting to the poll contract')
     client = await timed('crisp_connect', timings, () => mods.passport.CrispAztec.connect(session as never, config!.aztecContract))
   } catch (error) {
     session = undefined
@@ -233,7 +244,10 @@ async function register(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
   progress('preparing', 'Preparing the registration')
-  const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
+  const sent = await timed('register_total', timings, async () => {
+    const { registerWithZkPassport } = await import('./register')
+    return registerWithZkPassport(client, { e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof })
+  })
   return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
 }
 

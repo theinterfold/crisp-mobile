@@ -290,7 +290,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       (RegistrationStep.registering, 'Register on Aztec'),
     ];
     return [
-      if (!failed) Text(s.detail, style: AppText.bodyMuted),
+      if (!failed) (s.detailSince == null ? Text(s.detail, style: AppText.bodyMuted) : ElapsedText(s.detail, since: s.detailSince!, style: AppText.bodyMuted)),
       if (failed) Notice(error: _registrationError(s.error ?? 'Registration stopped.')),
       const SizedBox(height: 8),
       if (!failed)
@@ -441,6 +441,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       label: castStepLabels[step]!,
       state: state,
       detail: state == RowState.active && !failed && !done ? s.detail : null,
+      since: s.detailSince,
       took: state == RowState.done && begin != null && next != null ? next - begin : null,
       failed: failed && state == RowState.active,
     );

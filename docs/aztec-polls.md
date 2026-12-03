@@ -23,7 +23,16 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 - `crisp_core` exports `bbapi_call(bytes) -> bytes` (the C `bbapi` of the linked Barretenberg). The
   BN254 SRS is the one `init_srs` loads for ballots. The engine sends only the Grumpkin SRS (4 MB).
 - The PXE store is persistent (OPFS in the WebView). The worker falls back to a memory store when the
-  persistent store does not open in 45 s.
+  persistent store does not open in 15 s, and the app says so ("The wallet store did not open; using a
+  temporary one").
+- The engine starts in the background when the app opens (`AztecPolls.connect`: SRS check, WebView,
+  worker, account, poll contract). Registration and voting share that start, or start it again if it
+  failed. While it runs, the step and its elapsed time show (`StartStep`; the worker reports
+  `connect` progress events).
+- The ZKPassport registry was upgraded on 2 Dec 2025, and `@zkpassport/aztec` 0.1.0-beta still bundles
+  the previous artifact. `web/src/register.ts` registers with the artifact of the deployed build
+  (`web/src/zkpassport-registry/`, pinned to a zkpassport-packages commit), which
+  `registerZKPassportRegistry` accepts only when its class is the registry's current class on the node.
 - The Aztec account keys (`secret`, `salt`, `signingKey`) and one EVM slot key per poll are in the OS
   keystore (`flutter_secure_storage`). The engine receives the account keys at start.
 - Ethereum reads (board, Interfold, program, IPFS metadata) run in the page with viem. The list shows
