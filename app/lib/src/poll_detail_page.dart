@@ -291,7 +291,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     ];
     return [
       if (!failed) (s.detailSince == null ? Text(s.detail, style: AppText.bodyMuted) : ElapsedText(s.detail, since: s.detailSince!, style: AppText.bodyMuted)),
-      if (failed) Notice(error: _registrationError(s.error ?? 'Registration stopped.', s.errorDetail)),
+      if (failed) Notice(error: _registrationError(s.error ?? 'Registration stopped.', s.errorDetail, s.errorReport)),
       const SizedBox(height: 8),
       if (!failed)
         for (final (step, label) in steps)
@@ -316,9 +316,9 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     ];
   }
 
-  UiError _registrationError(String message, String? detail) {
+  UiError _registrationError(String message, String? detail, String? report) {
     final described = describeError(message.contains('PollBlocked') ? PollBlocked(message) : Exception(message));
-    return UiError('Registration stopped', message, tone: described.tone, detail: detail);
+    return UiError('Registration stopped', message, tone: described.tone, detail: detail, report: report);
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -410,7 +410,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ]),
         const SizedBox(height: 8),
         if (failed)
-          Notice(error: _castError(s.error!, s.errorDetail), onRetry: () => _startCast(s.option))
+          Notice(error: _castError(s.error!, s.errorDetail, s.errorReport), onRetry: () => _startCast(s.option))
         else
           Text(
             done
@@ -447,7 +447,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     );
   }
 
-  UiError _castError(String message, String? detail) => UiError('The vote stopped', message, tone: ErrorTone.negative, detail: detail);
+  UiError _castError(String message, String? detail, String? report) =>
+      UiError('The vote stopped', message, tone: ErrorTone.negative, detail: detail, report: report);
 }
 
 /// A stopwatch that ticks once a second.

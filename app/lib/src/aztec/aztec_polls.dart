@@ -241,6 +241,7 @@ class RegistrationSession extends ChangeNotifier {
 
   /// Where the engine failed, when [error] came from it (see `EngineException.diagnostics`).
   String? errorDetail;
+  String? errorReport;
   String? txHash;
   SlotKey? slot;
   final stopwatch = Stopwatch();
@@ -263,6 +264,7 @@ class RegistrationSession extends ChangeNotifier {
     debugPrint('[polls] registration failed: $cause');
     error = '$cause';
     errorDetail = cause is EngineException ? cause.diagnostics : null;
+    errorReport = cause is EngineException ? cause.report : null;
     _set(RegistrationStep.failed, 'Registration stopped');
   }
 
@@ -426,6 +428,7 @@ class CastSession extends ChangeNotifier {
   DateTime? detailSince;
   String? error;
   String? errorDetail;
+  String? errorReport;
   String? txHash;
   final stopwatch = Stopwatch();
 
@@ -457,6 +460,7 @@ class CastSession extends ChangeNotifier {
       debugPrint('[polls] cast failed: $cause');
       error = '$cause';
       errorDetail = cause is EngineException ? cause.diagnostics : null;
+      errorReport = cause is EngineException ? cause.report : null;
       notifyListeners();
     } finally {
       stopwatch.stop();

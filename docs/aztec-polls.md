@@ -45,7 +45,13 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   message (`EngineException.diagnostics`).
 - The PXE's operation queue crashes on a rejection with `null` ("null is not an object (evaluating 'e.name')") and hides the real error.
   `nameNonErrorRejections` (worker.ts) turns such a rejection into an `Error` naming the stage, the value and what the PXE was doing.
-  The source of one seen on an iPhone after the ZKPassport hand-off is not found yet; the error now says what it was.
+  `src/acvm-shim.ts` (a Vite alias of `@aztec-foundation/noir-acvm_js`) does the same for the ACVM and its oracle callbacks, naming the
+  circuit, the time and the last oracle. The source of the `null` seen on an iPhone after the ZKPassport hand-off is not found yet.
+- A proof of a mock (test) document (nullifier type 2 or 3, public input `K + 2`) is refused when the proof arrives if the poll takes real
+  documents only (`selectOuterProof`); the contract would reject it with "nullifier type requires dev mode" after the simulation. The
+  proof capsule built by `register.ts` equals, field for field, the verifier fixture of CRISP PR #27 (`AGE_FIXTURE_BLOB`).
+- A failed command's error has a "Copy details" button: the message, the error name, the worker's last 60 steps (including `register:`,
+  `prove:` ClientIVC phases and the native `bbapi` calls over 1 s or that failed) and the full stack.
 - The ZKPassport SDK deletes the IndexedDB database `keyval-store` once per origin; bb.js keeps the worker's Grumpkin
   SRS in it. The page marks the SDK's migration as done (`keepBbCache`), because the delete blocks on the worker's open
   connection and hangs the SDK's verification, or races the worker's open.

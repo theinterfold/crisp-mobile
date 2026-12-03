@@ -14,11 +14,14 @@ enum ErrorTone { warning, negative }
 
 /// An error in words for the voter. `detail` keeps the raw message for the curious.
 class UiError {
-  const UiError(this.title, this.message, {this.tone = ErrorTone.negative, this.detail});
+  const UiError(this.title, this.message, {this.tone = ErrorTone.negative, this.detail, this.report});
   final String title;
   final String message;
   final ErrorTone tone;
   final String? detail;
+
+  /// Everything worth pasting into a bug report: what [Notice]'s "Copy details" copies. The screen shows the shorter [detail].
+  final String? report;
 }
 
 UiError describeError(Object error) {

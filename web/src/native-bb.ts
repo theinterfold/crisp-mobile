@@ -8,6 +8,7 @@
 // point sends the ClientIVC proofs of Aztec transactions and the staging pass proofs to native code. The hash functions the PXE
 // needs synchronously (`BarretenbergSync`: Poseidon2, Pedersen) stay in WASM: a call to the host would cost more than the hash.
 import { Barretenberg } from '@aztec-foundation/bb.js'
+import { describeThrown, mark } from './trace'
 
 export type BbCallStat = { n: number; ms: number; max: number; inBytes: number; outBytes: number }
 
@@ -35,10 +36,21 @@ class NativeBackend {
     const name = commandName(input)
     listener?.(name, 'start')
     const t0 = performance.now()
-    const response = await fetch('/__bbapi', { method: 'POST', body: input as BodyInit, headers: { 'content-type': 'application/octet-stream' } })
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    if (!response.ok) throw new Error(`native bbapi ${name} failed (${response.status}): ${new TextDecoder().decode(bytes)}`)
+    let response: Response
+    let bytes: Uint8Array
+    try {
+      response = await fetch('/__bbapi', { method: 'POST', body: input as BodyInit, headers: { 'content-type': 'application/octet-stream' } })
+      bytes = new Uint8Array(await response.arrayBuffer())
+    } catch (error) {
+      mark(`bbapi ${name} ${input.length} B: no answer after ${Math.round(performance.now() - t0)} ms (${error instanceof Error ? error.message : describeThrown(error)})`)
+      throw error instanceof Error ? error : new Error(`native bbapi ${name} rejected with ${describeThrown(error)}`)
+    }
+    if (!response.ok) {
+      mark(`bbapi ${name} ${input.length} B: HTTP ${response.status} after ${Math.round(performance.now() - t0)} ms`)
+      throw new Error(`native bbapi ${name} failed (${response.status}): ${new TextDecoder().decode(bytes)}`)
+    }
     const ms = performance.now() - t0
+    if (ms > 1000) mark(`bbapi ${name} ${input.length} B → ${bytes.length} B in ${Math.round(ms)} ms`)
     const stat = (bbCalls[name] ??= { n: 0, ms: 0, max: 0, inBytes: 0, outBytes: 0 })
     stat.n++
     stat.ms += ms

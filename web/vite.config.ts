@@ -2,6 +2,7 @@
 // Same toolchain as the CRISP poll app (crisp-signal/app/vite.config.ts), minus React and the API plugin.
 import { readFile } from 'node:fs/promises'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 
@@ -37,6 +38,8 @@ export default defineConfig({
       '@crisp-e3/sdk',
     ],
   },
+  // The ACVM, wrapped to name non-Error failures (src/acvm-shim.ts). Everything that imports it, the PXE's simulator included, gets the shim.
+  resolve: { alias: [{ find: /^@aztec-foundation\/noir-acvm_js$/, replacement: fileURLToPath(new URL('./src/acvm-shim.ts', import.meta.url)) }] },
   worker: { format: 'es' },
   // esnext keeps top-level await native; the SDK's wasm loaders rely on it.
   build: { target: 'esnext', outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 100000 },
