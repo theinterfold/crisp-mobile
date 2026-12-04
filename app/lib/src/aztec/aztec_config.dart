@@ -6,7 +6,7 @@ class AztecPollConfig {
     this.serverUrl = 'https://private-crisp.theinterfold.com/aztec',
     this.chainId = 11155111,
     this.rpcUrl = 'https://ethereum-sepolia.publicnode.com',
-    this.board = '0x9F2b02cacCC113F330d9803a118BD2E46F62BfA0',
+    this.board = '0x7c0C37ccb855Dccb00375627235cB459776d9A4B',
     this.interfold = '0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB',
     this.aztecNodeUrl = 'https://aztec-testnet.drpc.org',
     this.aztecExplorerUrl = 'https://testnet.aztecscan.xyz',

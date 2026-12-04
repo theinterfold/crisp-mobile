@@ -8,7 +8,7 @@ every proof. The CRISP server sends the ballot to Sepolia, so the voter pays no 
 | Item | Value |
 |---|---|
 | CRISP server | `https://private-crisp.theinterfold.com` |
-| `CRISPProgram` (CRISP 0.29.0, unproved test deployment, mock data availability) | `0xeCA6589a150905E7a52111b18610cb098159bc22` |
+| `CRISPProgram` (CRISP 0.29.0, unproved test deployment, Avail data availability since 2026-12-04; the mock-verifier program `0xeCA6589a150905E7a52111b18610cb098159bc22` is retired) | `0x1b3a9c730b3D46Db0f9A57938F84cE3B58E49De4` |
 | Interfold (v0.20.0) | `0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB` |
 | Census token (`MockVotingToken`) | `0x9D2Bd658Ab14457f6fffaACc2d5061845Dd22818` |
 | Parameter set | `insecure-64` (index 4 in v0.20.0) |
@@ -66,7 +66,9 @@ RPC URL. Never put the key in a repository.
    `faucet()`) sends 1000 FOLD and 1000 MockUSDC. Approve MockUSDC
    (`0xE2e534F7Cb95777eD870CDCaCb80B1E9E2aD555B`) to Interfold.
 4. Choose the window. Voting starts after the request is mined, and the committee DKG takes up to
-   1800 s. Set `START = now + 240` and `END = START + 6000`.
+   1800 s. The program keeps the last 10,800 s of the input window for the VectorX proof of the
+   ballots (`availabilityFinalizationWindow`), and a vote needs at least 3600 s. Set `START = now + 240` and
+   `END = START + 14500`. The ballots close at `END - 10800`.
 5. Quote the fee with `getE3Quote`, then call `request`:
 
    ```sh
@@ -77,7 +79,7 @@ RPC URL. Never put the key in a repository.
    CCID=0xd76c4f521394e6cbe1df28036cc5dd5590c6630a403525b5c2b052f9b91507f4
    cast send 0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB \
      'request((uint8,uint256[2],address,uint8,bytes,bytes,address,bytes32,uint256))' \
-     "(0,[$START,$END],0xeCA6589a150905E7a52111b18610cb098159bc22,4,$CPP,$CUSTOM,0xE2e534F7Cb95777eD870CDCaCb80B1E9E2aD555B,$CCID,$FEE)" \
+     "(0,[$START,$END],0x1b3a9c730b3D46Db0f9A57938F84cE3B58E49De4,4,$CPP,$CUSTOM,0xE2e534F7Cb95777eD870CDCaCb80B1E9E2aD555B,$CCID,$FEE)" \
      --rpc-url $RPC --private-key $PRIVATE_KEY
    ```
 

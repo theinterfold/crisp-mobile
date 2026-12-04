@@ -5,7 +5,7 @@ class CrispConfig {
     this.serverUrl = 'https://private-crisp.theinterfold.com',
     this.chainId = 11155111,
     this.interfold = '0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB',
-    this.program = '0xeCA6589a150905E7a52111b18610cb098159bc22',
+    this.program = '0x1b3a9c730b3D46Db0f9A57938F84cE3B58E49De4',
     this.explorerUrl = 'https://sepolia.etherscan.io',
   });
 
