@@ -11,6 +11,7 @@ import type { CrispAztec } from '@crisp-e3/aztec/passport'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
+import { perfMark, perfSince, recordRpc, recordSync } from './perf'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -61,7 +62,27 @@ type Config = { nodeUrl: string; aztecContract: Hex; interfold: Address }
 let config: Config | undefined
 let nodePromise: Promise<any> | undefined
 
-const getNode = () => (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) => createAztecNodeClient(config!.nodeUrl)))
+/** Every call to the Aztec node by method, with its wall time, attributed to the phase of the command (perf.ts). */
+function timeNodeCalls<T extends object>(node: T): T {
+  return new Proxy(node, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver)
+      if (typeof value !== 'function' || typeof property !== 'string') return value
+      return (...args: unknown[]) => {
+        const started = performance.now()
+        const result = value.apply(target, args)
+        if (result && typeof (result as Promise<unknown>).then === 'function') {
+          const done = () => recordRpc(property, performance.now() - started)
+          ;(result as Promise<unknown>).then(done, done)
+        }
+        return result
+      }
+    },
+  })
+}
+
+const getNode = () =>
+  (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) => timeNodeCalls(createAztecNodeClient(config!.nodeUrl))))
 
 async function init(args: Json): Promise<Json> {
   config = { nodeUrl: args.nodeUrl, aztecContract: args.aztecContract, interfold: args.interfold }
@@ -143,10 +164,13 @@ function nameNonErrorRejections(wallet: any) {
     const original = owner[method].bind(owner)
     owner[method] = async (...args: unknown[]) => {
       mark(`pxe ${stage}`)
+      const started = performance.now()
       try {
         return await original(...args)
       } catch (error) {
         throw asError(error, stage)
+      } finally {
+        recordSync(stage === 'sync with the node' ? 'sync' : 'anchor', performance.now() - started)
       }
     }
   }
@@ -184,6 +208,8 @@ async function openSession(args: Json): Promise<Json> {
   const timings: Record<string, number> = {}
   connectStep('Starting the Aztec engine')
   const mods = await timed('import_modules', timings, async () => {
+    // Everything a later command imports is loaded here, once: the page's server can be gone when the app returns from the background, and a
+    // chunk that was not loaded yet then fails to import ("Importing a module script failed.").
     const [fee, contracts, bn254, constants, fpcMod, wallets, kv, passport] = await Promise.all([
       import('@aztec-labs/aztec.js/fee'),
       import('@aztec-labs/aztec.js/contracts'),
@@ -193,7 +219,10 @@ async function openSession(args: Json): Promise<Json> {
       import('@aztec-labs/wallets/embedded'),
       import('@aztec-labs/kv-store/sqlite-opfs'),
       import('@crisp-e3/aztec/passport'),
-    ])
+      import('@crisp-e3/aztec'),
+      import('@crisp-e3/sdk'),
+      import('./register'),
+    ] as const)
     return { fee, contracts, bn254, constants, fpcMod, wallets, kv, passport }
   })
   const { Fq, Fr } = mods.bn254
@@ -339,6 +368,7 @@ async function isSignedBy(digest: Hex, compact: Hex, signer: Address): Promise<b
  * attestation for the ciphertext, checked the way `buildCast` of `@crisp-e3/aztec` checks it.
  */
 async function stage(args: Json): Promise<Json> {
+  mark('stage: load the staging code')
   const { availabilityDigest, buildStagingPass, destroyStagingPassProver, inputId, stageInput } = await import('@crisp-e3/aztec')
   const e3Id = BigInt(args.e3Id)
   const program = args.program as Address
@@ -348,6 +378,7 @@ async function stage(args: Json): Promise<Json> {
   const census = { leaves: (args.census.leaves as string[]).map((leaf) => BigInt(leaf)), root: BigInt(args.census.root) }
   const timings: Record<string, number> = {}
 
+  mark('stage: prove the staging pass')
   progress('pass', 'Proving you hold a registered slot, without saying which')
   let stagingPass
   try {
@@ -365,6 +396,7 @@ async function stage(args: Json): Promise<Json> {
     await destroyStagingPassProver()
   }
 
+  mark('stage: send the ciphertext to the CRISP server')
   progress('staging', 'Staging the encrypted ballot with the CRISP server')
   const attestation: InputAttestation = await timed('stage_input', timings, () => stageInput(args.serverUrl, { ...staged, stagingPass }))
 
@@ -406,6 +438,7 @@ async function cast(args: Json): Promise<Json> {
     attestation: { ...attestation, expiresAt: BigInt(attestation.expiresAt) },
     stagingCounter: args.stagingCounter,
   }
+  mark('cast: simulate, prove and send')
   progress('preparing', 'Running the cast transaction in the Aztec simulator')
   const sent = await timed('cast_total', timings, () => client.cast(castArguments))
   return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
@@ -488,11 +521,15 @@ function start() {
   self.onmessage = async (event: MessageEvent<{ id: number; cmd: string; args?: Json }>) => {
     const { id, cmd, args } = event.data
     const t0 = performance.now()
+    const perfFrom = perfMark()
+    // The trace says which command a failure belongs to; the poll refresh would only crowd it.
+    if (cmd !== 'roundLogs') mark(`command ${cmd} started`)
     try {
       const fn = commands[cmd]
       if (!fn) throw new Error(`unknown command ${cmd}`)
       const result = await fn(args ?? {})
-      post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result })
+      if (cmd !== 'roundLogs') mark(`command ${cmd} done in ${Math.round(performance.now() - t0)} ms`)
+      post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result, perf: cmd === 'roundLogs' ? undefined : perfSince(perfFrom) })
     } catch (error: any) {
       post({
         type: 'result',
@@ -504,6 +541,7 @@ function start() {
         stack: String(error?.stack ?? ''),
         errorName: error instanceof Error ? error.name : `non-Error ${describeThrown(error)}`,
         steps: recentSteps(),
+        perf: perfSince(perfFrom),
       })
     }
   }

@@ -39,6 +39,15 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   The CrispAztec of the board differs from the one `@crisp-e3/aztec` 0.29.0 bundles in its class and in the proof capsule
   (`vk ‖ proof ‖ public_inputs ‖ circuit_version`), so `register.ts` connects with the vendored artifact of CRISP PR #27
   and builds that capsule.
+- iOS invalidates the sockets of a suspended app, and the engine page is served by the app's loopback server (`127.0.0.1:8765`). After a
+  long stay in the background the server can be dead, and the first chunk of the engine the page had not loaded yet failed to import
+  ("Importing a module script failed.", a TypeError; reproduced on the simulator by closing the server and importing an unloaded chunk). On
+  resume, and before the next command, the app asks the server's `/__health` and, if it does not answer, binds it again on the same port
+  (the origin, and with it the PXE store, belong to it). The worker also imports everything a later command needs (`@crisp-e3/aztec`,
+  `@crisp-e3/sdk`, `register`) during `connect`, and records `command … started/done` and `stage:` / `cast:` steps in its trace.
+- Timings: every engine command returns where its time went, per phase (`web/src/perf.ts`): wall time, Aztec node calls by method, the
+  PXE's sync and anchor block reads, and the ACVM's witness generation split into compute and waits for its oracle callbacks. The vote
+  and registration panels have a "Copy timings" button with that and the per-call timings of the vote's check step.
 - The native prover patch (`Barretenberg.new`, `web/src/native-bb.ts`) runs when that module loads, in every evaluation of the worker: in
   WKWebView the worker's entry chunk is evaluated twice (the dynamic chunks import it again), and the PXE's prover uses the second copy,
   which an install in `start()` left unpatched. That copy proved in WASM inside the WebView, with bb.js's IndexedDB SRS cache; the

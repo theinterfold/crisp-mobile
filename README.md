@@ -9,7 +9,6 @@ proof on the phone, with a native Rust prover (Barretenberg 6.0.0 through `noir_
 | `app/` | Flutter app. It calls `crisp_core` through flutter_rust_bridge 2.13 |
 | `circuits/` | Compiled circuits from `@crisp-e3/sdk` 0.29.0 (`scripts/export-circuits.mjs`) |
 | `docs/run-on-phones.md` | Build and run the benchmark on Android and iPhone |
-| `docs/sepolia-voting.md` | Vote in a Sepolia CRISP round from the app; request a test round |
 | `docs/plan.md` | Architecture, features to port, risks, next slice |
 
 ## Develop

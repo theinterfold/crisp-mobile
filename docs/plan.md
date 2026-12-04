@@ -28,8 +28,8 @@ against the SDK. Dart holds UI, networking and storage.
 |---|---|
 | `rust/` `crisp_core` | `prepare_ballot`, `sign_ballot`, `attach_signature`, `prove_base`, `prove_full`, `prove_full_with_progress`, `verify_*`, `bench`, plus the Ethereum side: `encode_solidity_proof`, `ballot_digest`, `committee_key_commitment`, `ciphertext_commitment`, `preset_params`, `generate_voter_key`. 20 tests and 2 heavy ignored tests: witnesses, Merkle, signature, Solidity envelope, EIP-712 digest and commitments equal the SDK, viem and the live Sepolia contracts |
 | `circuits/` | Compiled circuits exported from `@crisp-e3/sdk` 0.29.0 (`scripts/export-circuits.mjs`) |
-| `app/` | Flutter app (Flutter 3.50), two tabs. **Vote**: Sepolia CRISP rounds (voter key in the OS keystore, committee key and census checked against Sepolia, native proving, relay through the CRISP server, receipt and tally, all rounds). **Polls**: Aztec polls (ZKPassport registration, native proving through the Aztec engine, `docs/aztec-polls.md`). The proving benchmark is command-line only (`examples/bench.rs`, `scripts/android-bench.sh`) |
-| Sepolia | Three test rounds requested for the app; an iPhone 17 Pro cast a ballot in round 3 (`docs/sepolia-voting.md`) |
+| `app/` | Flutter app (Flutter 3.50), one list: the polls of the poll board (poll.theinterfold.com), open first, then upcoming, then past (ZKPassport registration, native proving through the Aztec engine, `docs/aztec-polls.md`). The earlier Sepolia CRISP vote flow is retired. The proving benchmark is command-line only (`examples/bench.rs`, `scripts/android-bench.sh`) |
+| Sepolia | Three test rounds requested for the app; an iPhone 17 Pro cast a ballot in round 3 (the Sepolia CRISP vote flow, since retired) |
 | Android | arm64, Android 11+ (API 30: the libc++ that Barretenberg's Android library needs). Tested on the arm64 emulator only |
 | iOS | Runs on an iPhone 17 Pro (iOS 27.0.1), signed with a free Apple ID (`docs/run-on-phones.md`) |
 
@@ -49,7 +49,7 @@ against the SDK. Dart holds UI, networking and storage.
 | Wallet / slot key | wagmi (web) | Dart (done) | generated in Rust, stored with `flutter_secure_storage`; no wallet connection |
 | Aztec path (poll app): PXE, account, `cast`, staging pass, register | `@crisp-e3/aztec`, aztec.js | Hidden WebView engine (`web/`) with native proving | done; `docs/aztec-polls.md` |
 | ZKPassport registration | ZKPassport app + `@zkpassport/sdk` (`lib/zkpassport.ts`, `PassportStep.tsx`) | The SDK in the engine page; the bridge socket opens in Dart with the poll's Origin | done up to the passport scan; `docs/aztec-polls.md` |
-| Browse all rounds | `state/all`, board | Rounds lists on the Vote and Polls tabs | done |
+| Browse all rounds | `state/all`, board | The poll list | done |
 
 ## Decisions and risks
 
@@ -81,10 +81,10 @@ against the SDK. Dart holds UI, networking and storage.
 
 Finish and extend the Ethereum path:
 1. **Verify the first live ballot on a device.** The app, the parity tests and the round requests
-   are done (see `docs/sepolia-voting.md`). The emulator was stopped before the ballot was cast, so
+   are done (that flow is retired). The emulator was stopped before the ballot was cast, so
    the acceptance by the live server and the Sepolia `publishInput` transaction are not yet shown.
    Start the emulator, install the APK, open a round (the request commands are in
-   `docs/sepolia-voting.md`) and cast.
+   the retired Sepolia CRISP vote flow) and cast.
 2. Re-vote and mask (the Rust inputs and the slot-head check already exist; add the screens and the
    mask target choice from `GET state/eligible-addresses`).
 3. On-chain census rounds (governance): the Rust circuit and the `votingPowerOf` read exist; test

@@ -308,6 +308,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       ],
       if (!failed && s.url != null && s.step.index < RegistrationStep.registering.index)
         AppButton(label: 'Copy request link', icon: Icons.content_copy_outlined, kind: ButtonKind.outline, onPressed: () => copyText(context, s.url!, 'Copied the request link')),
+      if (failed || s.step == RegistrationStep.registering)
+        AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.outline, onPressed: () => copyText(context, '${s.stopwatch.elapsed.inSeconds} s\n${s.perfText}', 'Copied the timings')),
       if (failed) AppButton(label: 'Try again', icon: Icons.refresh, onPressed: _startRegistration),
       if (failed || s.step.index < RegistrationStep.registering.index) ...[
         const SizedBox(height: 8),
@@ -425,6 +427,10 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           FactRow('Transaction', shortAddress(s.txHash!), mono: true),
           const SizedBox(height: 8),
           AppButton(label: 'View on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(s.txHash!))),
+        ],
+        if (done || failed) ...[
+          const SizedBox(height: 8),
+          AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.outline, onPressed: () => copyText(context, '${s.stepsText}\n${s.perfText}', 'Copied the timings')),
         ],
       ]),
     );
