@@ -14,19 +14,21 @@ describe('registrationSubproofs', () => {
 })
 
 describe('selectOuterProof', () => {
-  const expected = { subproofs: 5 as const, circuitsVersion: '0.23.0' }
+  const expected = { subproofs: 5 as const, circuitsVersion: '0.23.0', allowMockDocuments: false }
+  // Eleven public inputs, the nullifier type (index 7) 0: a real document.
+  const getProofData = () => ({ publicInputs: Array.from({ length: 11 }, () => '0x00') })
 
   it('picks the outer proof of the result', () => {
-    const picked = selectOuterProof([proof('disclose_bytes'), proof('outer_count_5')], expected)
+    const picked = selectOuterProof([proof('disclose_bytes'), proof('outer_count_5')], expected, getProofData)
     expect(picked).toMatchObject({ name: 'outer_count_5', vkeyHash: '0x01' })
   })
 
   it('refuses a result without an outer proof', () => {
-    expect(() => selectOuterProof([proof('disclose_bytes')], expected)).toThrow(/no compressed outer proof/)
+    expect(() => selectOuterProof([proof('disclose_bytes')], expected, getProofData)).toThrow(/no compressed outer proof/)
   })
 
   it('refuses an outer proof of another size or another circuits release', () => {
-    expect(() => selectOuterProof([proof('outer_count_4')], expected)).toThrow(/aggregates 4 subproofs/)
-    expect(() => selectOuterProof([proof('outer_count_5', '0.22.0')], expected)).toThrow(/circuits 0\.22\.0/)
+    expect(() => selectOuterProof([proof('outer_count_4')], expected, getProofData)).toThrow(/aggregates 4 subproofs/)
+    expect(() => selectOuterProof([proof('outer_count_5', '0.22.0')], expected, getProofData)).toThrow(/circuits 0\.22\.0/)
   })
 })

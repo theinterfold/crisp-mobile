@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -9,6 +8,7 @@ import 'src/aztec/aztec_polls.dart';
 import 'src/aztec/engine.dart';
 import 'src/polls_page.dart';
 import 'src/rust/frb_generated.dart';
+import 'src/vote_flow.dart';
 import 'src/ui/theme.dart';
 import 'src/vote_page.dart';
 
@@ -49,8 +49,29 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    // A debug build starts the engine at launch, so its control channel (`/__ctl/call`) is reachable without opening the Polls tab.
-    if (kDebugMode) unawaited(_engine.ensureStarted());
+    // The Aztec engine (SRS check, WebView, worker, account, poll contract) starts in the background at launch, so it is ready when a
+    // registration or a vote needs it. A failure is kept in `startError` and the next registration or vote starts it again.
+    _startEngine();
+    BallotProving.count.addListener(_onBallotProving);
+  }
+
+  void _startEngine() => _polls.connect().then((_) {}, onError: (Object error) => debugPrint('[polls] the engine did not start: $error'));
+
+  /// The Sepolia ballot's proofs peak at about 4 GiB of the app's memory, and the idle engine (a WebView with the PXE and WASM) stays
+  /// resident, so the engine is stopped while one is made and started again afterwards. Polls reads wait for it meanwhile.
+  void _onBallotProving() {
+    if (BallotProving.count.value > 0) {
+      unawaited(_engine.pause());
+    } else {
+      _engine.resume();
+      _startEngine();
+    }
+  }
+
+  @override
+  void dispose() {
+    BallotProving.count.removeListener(_onBallotProving);
+    super.dispose();
   }
 
   /// The Polls tab starts the Aztec engine (a WebView), so it is built when first opened.

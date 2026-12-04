@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'format.dart';
@@ -8,11 +10,14 @@ import 'widgets.dart';
 enum RowState { done, active, pending }
 
 class StepRow extends StatelessWidget {
-  const StepRow({super.key, required this.label, required this.state, this.detail, this.took, this.failed = false});
+  const StepRow({super.key, required this.label, required this.state, this.detail, this.since, this.took, this.failed = false});
 
   final String label;
   final RowState state;
   final String? detail;
+
+  /// When the work named by [detail] began: the detail then shows how long it has been running.
+  final DateTime? since;
   final Duration? took;
   final bool failed;
 
@@ -43,7 +48,7 @@ class StepRow extends StatelessWidget {
                   color: state == RowState.pending ? AppColors.muted : AppColors.ink,
                 ),
               ),
-              if (detail != null) Text(detail!, style: AppText.meta),
+              if (detail != null) since == null ? Text(detail!, style: AppText.meta) : ElapsedText(detail!, since: since!, style: AppText.meta),
             ]),
           ),
           if (took != null) Padding(padding: const EdgeInsets.only(left: 8, top: 2), child: Text(formatSeconds(took!), style: AppText.monoMeta)),
@@ -59,4 +64,38 @@ class _ActiveDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const Spinner(size: 20);
+}
+
+/// `text · 12 s`, the seconds counting up from [since].
+class ElapsedText extends StatefulWidget {
+  const ElapsedText(this.text, {super.key, required this.since, this.style});
+
+  final String text;
+  final DateTime since;
+  final TextStyle? style;
+
+  @override
+  State<ElapsedText> createState() => _ElapsedTextState();
+}
+
+class _ElapsedTextState extends State<ElapsedText> {
+  Timer? _tick;
+
+  @override
+  void initState() {
+    super.initState();
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) => mounted ? setState(() {}) : null);
+  }
+
+  @override
+  void dispose() {
+    _tick?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final seconds = DateTime.now().difference(widget.since).inSeconds;
+    return Text('${widget.text} · $seconds s', style: widget.style);
+  }
 }

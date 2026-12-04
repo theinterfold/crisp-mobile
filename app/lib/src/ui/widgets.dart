@@ -259,7 +259,16 @@ class Notice extends StatelessWidget {
           Text(error.message, style: AppText.body),
           if (!warning && error.detail != null && error.detail != error.message) ...[
             const SizedBox(height: 8),
-            Text(error.detail!, style: AppText.monoMeta, maxLines: 4, overflow: TextOverflow.ellipsis),
+            Text(error.detail!, style: AppText.monoMeta, maxLines: 10, overflow: TextOverflow.ellipsis),
+          ],
+          if (!warning && (error.report ?? error.detail) != null) ...[
+            const SizedBox(height: 8),
+            AppButton(
+              label: 'Copy details',
+              icon: Icons.content_copy_outlined,
+              kind: ButtonKind.outline,
+              onPressed: () => copyText(context, error.report ?? '${error.title}\n${error.message}\n${error.detail}', 'Copied the details'),
+            ),
           ],
           if (extra != null) ...[const SizedBox(height: 8), extra!],
           if (onRetry != null) ...[

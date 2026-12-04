@@ -2,6 +2,8 @@
 // Same toolchain as the CRISP poll app (crisp-signal/app/vite.config.ts), minus React and the API plugin.
 import { readFile } from 'node:fs/promises'
 import type { Plugin as EsbuildPlugin } from 'esbuild'
+import type { Plugin } from 'vite'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 
@@ -16,6 +18,28 @@ function sqliteWorkerUrl(): EsbuildPlugin {
         return { contents: source.replace("new URL('./worker.js', import.meta.url)", `new URL('/@fs${worker}', import.meta.url)`), loader: 'js' }
       })
     },
+  }
+}
+
+/**
+ * bb.js caches its SRS in IndexedDB through idb-keyval, in a connection kept for the life of the worker. The engine worker proves natively
+ * and needs none of it, and WebKit fails such a connection ("Attempt to get a record from database without an in-progress transaction",
+ * or a rejection with `null`) once iOS has suspended the app. In the worker's bundle idb-keyval is replaced by a module that fails loudly,
+ * so a path that still reaches it says so, and `scripts/check-worker-idb.mjs` fails the build if the worker's chunks mention IndexedDB.
+ */
+function noIndexedDbInWorker(): Plugin {
+  const id = '\0idb-keyval-disabled'
+  const fail = `throw new Error('IndexedDB is disabled in the engine worker: something created a WASM Barretenberg instead of the native one')`
+  return {
+    name: 'no-indexeddb-in-worker',
+    enforce: 'pre',
+    resolveId: (source) => (source === 'idb-keyval' ? id : undefined),
+    load: (loaded) =>
+      loaded === id
+        ? ['get', 'set', 'del', 'clear', 'keys', 'values', 'entries', 'getMany', 'setMany', 'delMany', 'update', 'createStore', 'promisifyRequest']
+            .map((name) => `export const ${name} = () => { ${fail} }`)
+            .join('\n')
+        : undefined,
   }
 }
 
@@ -37,7 +61,9 @@ export default defineConfig({
       '@crisp-e3/sdk',
     ],
   },
-  worker: { format: 'es' },
+  // The ACVM, wrapped to name non-Error failures (src/acvm-shim.ts). Everything that imports it, the PXE's simulator included, gets the shim.
+  resolve: { alias: [{ find: /^@aztec-foundation\/noir-acvm_js$/, replacement: fileURLToPath(new URL('./src/acvm-shim.ts', import.meta.url)) }] },
+  worker: { format: 'es', plugins: () => [noIndexedDbInWorker()] },
   // esnext keeps top-level await native; the SDK's wasm loaders rely on it.
   build: { target: 'esnext', outDir: 'dist', emptyOutDir: true, chunkSizeWarningLimit: 100000 },
   plugins: [nodePolyfills({ include: ['buffer'] })],

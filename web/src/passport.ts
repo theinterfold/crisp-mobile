@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //
 // The ZKPassport request of a poll, as the poll web app makes it (crisp-signal/app/src/lib/zkpassport.ts): the same domain, scope, rules
-// and binding to the voter's Aztec address; the same choice of the outer proof. The official SDK runs here, so the encrypted bridge
+// and binding to the voter's Aztec address (and Aztec network, when configured); the same choice of the outer proof. The official SDK runs here, so the encrypted bridge
 // protocol is the official one. The request URL (`https://zkpassport.id/r?...`) is opened by the host as a universal link into the
 // ZKPassport app, with a return link back to this app.
 import type { ProofResult, ZKPassport } from '@zkpassport/sdk'
@@ -28,7 +28,16 @@ const subproofsOf = (name: string | undefined) => {
  * after minutes of proving on Aztec, so everything knowable from the result is checked here and reported with the proof's own
  * `name` and `version`.
  */
-export function selectOuterProof(proofs: ProofResult[], expected: { subproofs: 4 | 5 | 6; circuitsVersion: string }) {
+type ProofDataReader = (proof: string, publicInputs: number) => { publicInputs: string[] }
+
+/** The nullifier types ZKPassport gives its mock (test) documents: `NON_SALTED_MOCK` and `SALTED_MOCK`. */
+const MOCK_NULLIFIER_TYPES = [2, 3]
+
+export function selectOuterProof(
+  proofs: ProofResult[],
+  expected: { subproofs: 4 | 5 | 6; circuitsVersion: string; allowMockDocuments: boolean },
+  getProofData: ProofDataReader,
+) {
   const seen = proofs.map((p) => `${p.name ?? '?'}@${p.version ?? '?'}`).join(', ') || 'none'
   console.info('ZKPassport returned proofs', JSON.stringify(proofs.map((p) => ({ name: p.name, version: p.version, index: p.index, total: p.total }))))
 
@@ -49,7 +58,46 @@ export function selectOuterProof(proofs: ProofResult[], expected: { subproofs: 4
         'The ZKPassport app and the poll are on different circuit releases.',
     )
   }
+  // The contract reads the nullifier type from the proof's public inputs (`K + 2` of `K + 6`) and refuses a mock one unless the round
+  // accepts test documents ("nullifier type requires dev mode"), which is only found out after the transaction is simulated.
+  const publicInputs = getProofData(outer.proof, expected.subproofs + 6).publicInputs
+  const nullifierType = Number(BigInt(publicInputs[expected.subproofs + 2]))
+  console.info('ZKPassport proof nullifier type', nullifierType)
+  if (MOCK_NULLIFIER_TYPES.includes(nullifierType) && !expected.allowMockDocuments) {
+    throw new Error(
+      `The ZKPassport app returned a proof for a test (mock) document (nullifier type ${nullifierType}), but this poll accepts real documents only. ` +
+        'Scan a real passport or ID card; if you did, check that the ZKPassport app is not in its developer or test mode.',
+    )
+  }
   return { proof: outer.proof, vkeyHash: outer.vkeyHash, name: outer.name, version: outer.version }
+}
+
+/** The Aztec networks a ZKPassport proof can be bound to: the ones ZKPassport has a registry of certificate roots on. */
+export type AztecNetwork = 'aztec' | 'aztec_testnet'
+
+/**
+ * The network to also bind the proof to, or `undefined` for the account only (the default). It must match the verifier the deployed
+ * `CrispAztec` vendors: one from before ZKPassport's chain binding commits to `user_address` alone, and a proof that also binds `chain`
+ * fails with "param commitment mismatch". A given but unknown network fails closed.
+ */
+export function checkAztecNetwork(network: unknown): AztecNetwork | undefined {
+  if (network === undefined || network === null) return undefined
+  if (network === 'aztec' || network === 'aztec_testnet') return network
+  throw new Error(`The Aztec network to bind the ZKPassport proof to must be aztec or aztec_testnet, not ${JSON.stringify(network)}.`)
+}
+
+/**
+ * The ZKPassport SDK's verifier migrates its CRS cache once per origin: it deletes the IndexedDB database `keyval-store` (unless
+ * localStorage says the migration ran) before it first verifies. bb.js keeps the Grumpkin SRS of the engine's worker in that same
+ * database (idb-keyval) and holds a connection to it that never closes, so the delete blocks or races the worker's open, and the SDK's
+ * verification and the registration hang or fail. This origin has nothing to migrate, so mark the migration as done before the SDK runs.
+ */
+function keepBbCache() {
+  try {
+    localStorage.setItem('__zkpassport_bb_version', 'v5')
+  } catch {
+    // No localStorage: the SDK skips the migration as well.
+  }
 }
 
 export type PassportArgs = {
@@ -61,6 +109,8 @@ export type PassportArgs = {
   purpose: string
   /** The voter's Aztec account: the proof is bound to it, and it sends `register`. */
   aztecAddress: string
+  /** The Aztec network the proof is also bound to, for a contract whose verifier checks it; absent binds the account only. */
+  aztecNetwork?: AztecNetwork | null
   circuitsVersion: string
   /** Where the ZKPassport app sends the user back to, a link of this app. */
   returnDeepLink: string
@@ -75,8 +125,10 @@ let active: { zkPassport: ZKPassport; requestId: string; connected: boolean } | 
  */
 export async function startPassportRequest(args: PassportArgs, emit: (event: Json) => void): Promise<{ url: string; requestId: string }> {
   cancelPassportRequest()
+  const aztecNetwork = checkAztecNetwork(args.aztecNetwork)
+  keepBbCache()
   // Dynamic on purpose: the SDK is large and only voters who register load it.
-  const { ZKPassport, NullifierType } = await import('@zkpassport/sdk')
+  const [{ ZKPassport, NullifierType }, { getProofData }] = await Promise.all([import('@zkpassport/sdk'), import('@zkpassport/utils')])
   const zkPassport = new ZKPassport(args.domain)
   const { rules } = args
   let query = await zkPassport.request({
@@ -97,7 +149,8 @@ export async function startPassportRequest(args: PassportArgs, emit: (event: Jso
   if (rules.nationalityMode === NATIONALITY.Out) query = query.out('nationality', rules.countries as never)
 
   if (!/^0x[0-9a-fA-F]+$/.test(args.aztecAddress)) throw new Error('The Aztec address is not hex.')
-  const request = query.bind('user_address', args.aztecAddress as `0x${string}`).done()
+  const bound = query.bind('user_address', args.aztecAddress as `0x${string}`)
+  const request = (aztecNetwork === undefined ? bound : bound.bind('chain', aztecNetwork)).done()
   active = { zkPassport, requestId: request.requestId, connected: false }
 
   request.onBridgeConnect(() => {
@@ -110,7 +163,7 @@ export async function startPassportRequest(args: PassportArgs, emit: (event: Jso
   request.onError((error: unknown) => emit({ event: 'error', message: typeof error === 'string' ? error : String(error) }))
   request.onSuccess(({ proofs }) => {
     try {
-      emit({ event: 'proof', ...selectOuterProof(proofs, { subproofs: registrationSubproofs(rules), circuitsVersion: args.circuitsVersion }) })
+      emit({ event: 'proof', ...selectOuterProof(proofs, { subproofs: registrationSubproofs(rules), circuitsVersion: args.circuitsVersion, allowMockDocuments: rules.allowMockDocuments }, getProofData) })
     } catch (error) {
       emit({ event: 'error', message: error instanceof Error ? error.message : String(error) })
     }

@@ -10,7 +10,8 @@ import type { CastArguments, InputAttestation } from '@crisp-e3/aztec'
 import type { CrispAztec } from '@crisp-e3/aztec/passport'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
-import { bbCalls, onBbCall, useNativeBarretenberg } from './native-bb'
+import { bbCalls, onBbCall } from './native-bb'
+import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
 // Aztec modules are imported dynamically on purpose: each is a separate chunk that loads when a command first needs it.
@@ -110,17 +111,78 @@ async function roundLogs(args: Json): Promise<Json> {
 // The Aztec session (mirrors crisp-signal/app/src/lib/aztec.ts `createSession`)
 // ---------------------------------------------------------------------------------------------------------------
 
-/** How long the persistent PXE store may take to open before the engine falls back to memory. */
-const STORE_OPEN_TIMEOUT_MS = 45_000
+/**
+ * How long the persistent PXE store may take to open before the engine falls back to memory. A store a crashed WebView still holds never
+ * opens, and the fallback only costs a fresh sync (the account's keys are the host's), so a stuck open is not worth a long wait.
+ */
+const STORE_OPEN_TIMEOUT_MS = 15_000
+
+/**
+ * The PXE serialises its work in an operation queue whose error handler reads `error.name`: a dependency that rejects with `null` (or any
+ * other non-`Error`) crashes that handler with "null is not an object (evaluating 'e.name')" and the real failure is lost. This wraps the
+ * queue's three entry points (the sync with the node, the anchor block read and the operation itself) so such a rejection becomes an
+ * `Error` that names the stage, the value and what the PXE was doing. Errors pass through untouched.
+ */
+function nameNonErrorRejections(wallet: any) {
+  const queue = wallet?.pxe?.operationQueue
+  if (!queue?.runSynced || !queue.synchronizer?.sync || !queue.anchorBlockStore?.getBlockHeader) {
+    console.warn('the PXE operation queue has another shape; non-Error rejections are not named')
+    return
+  }
+  const asError = (value: unknown, stage: string, context?: () => string[]) => {
+    if (value instanceof Error) return value
+    let doing = ''
+    try {
+      doing = context?.().join(' | ') ?? ''
+    } catch {
+      doing = ''
+    }
+    return new Error(`The PXE ${stage} rejected with ${describeThrown(value)}${doing ? ` (${doing.slice(0, 300)})` : ''}`)
+  }
+  const wrap = (owner: any, method: string, stage: string) => {
+    const original = owner[method].bind(owner)
+    owner[method] = async (...args: unknown[]) => {
+      mark(`pxe ${stage}`)
+      try {
+        return await original(...args)
+      } catch (error) {
+        throw asError(error, stage)
+      }
+    }
+  }
+  wrap(queue.synchronizer, 'sync', 'sync with the node')
+  wrap(queue.anchorBlockStore, 'getBlockHeader', 'anchor block read')
+  const runSynced = queue.runSynced.bind(queue)
+  queue.runSynced = (fn: (...args: unknown[]) => Promise<unknown>, options?: { errorContext?: () => string[] }) =>
+    runSynced(async (...args: unknown[]) => {
+      try {
+        return await fn(...args)
+      } catch (error) {
+        throw asError(error, 'operation', options?.errorContext)
+      }
+    }, options)
+}
+
+/** The part of `connect` that is running, shown by the host ("Starting the Aztec engine"). */
+const connectStep = (label: string) => progress('connect', label)
 
 type Session = { node: any; wallet: any; address: any; fee: { paymentMethod: any }; rollupVersion: number; l1ChainId: number; stop: () => Promise<void> }
 let session: Session | undefined
 let client: CrispAztec | undefined
 
-async function connect(args: Json): Promise<Json> {
+/** The connect in flight: one PXE owns the persistent store, so a second `connect` waits for the first instead of opening another. */
+let connecting: Promise<Json> | undefined
+
+function connect(args: Json): Promise<Json> {
   if (!config) throw new Error('init first')
-  if (session && client) return { address: session.address.toString(), cached: true }
+  if (session && client) return Promise.resolve({ address: session.address.toString(), cached: true })
+  connecting ??= openSession(args).finally(() => (connecting = undefined))
+  return connecting
+}
+
+async function openSession(args: Json): Promise<Json> {
   const timings: Record<string, number> = {}
+  connectStep('Starting the Aztec engine')
   const mods = await timed('import_modules', timings, async () => {
     const [fee, contracts, bn254, constants, fpcMod, wallets, kv, passport] = await Promise.all([
       import('@aztec-labs/aztec.js/fee'),
@@ -143,6 +205,7 @@ async function connect(args: Json): Promise<Json> {
   // The PXE keeps its notes and synced state in the WebView's OPFS, so a restart of the app starts from where it stopped. A WebView
   // without OPFS gets an in-memory store: slower to start, otherwise the same.
   let persistent = true
+  connectStep('Opening the wallet store')
   const wallet = await timed('wallet_create_pxe', timings, async () => {
     const memory = async () =>
       mods.wallets.EmbeddedWallet.create(node, { ephemeral: true, pxe: { proverEnabled: true, store: await mods.kv.openTmpStore(true) } })
@@ -155,10 +218,13 @@ async function connect(args: Json): Promise<Json> {
     } catch (error) {
       console.warn(`persistent PXE store unavailable (${error}); using memory`)
       persistent = false
+      connectStep('The wallet store did not open; using a temporary one')
       return await memory()
     }
   })
+  nameNonErrorRejections(wallet)
   try {
+    connectStep('Creating your Aztec account')
     const account = await timed('create_account', timings, () =>
       wallet.createSchnorrInitializerlessAccount(Fr.fromHexString(keys.secret), Fr.fromHexString(keys.salt), Fq.fromHexString(keys.signingKey)),
     )
@@ -178,7 +244,8 @@ async function connect(args: Json): Promise<Json> {
       l1ChainId: await node.getChainId(),
       stop: () => wallet.stop(),
     }
-    client = await timed('crisp_connect', timings, () => mods.passport.CrispAztec.connect(session as never, config!.aztecContract))
+    connectStep('Connecting to the poll contract')
+    client = await timed('crisp_connect', timings, async () => (await import('./register')).connectCrispAztec(session as never, config!.aztecContract))
   } catch (error) {
     session = undefined
     client = undefined
@@ -402,11 +469,11 @@ function start() {
   self.addEventListener('error', (e) => onLog('error', [`worker error ${e.message} @ ${e.filename}:${e.lineno}`]))
   self.addEventListener('unhandledrejection', (e) => onLog('error', [`unhandledrejection ${e.reason?.stack ?? e.reason}`]))
 
-  useNativeBarretenberg((message) => console.info(`[bb.js] ${message}`))
 
   // Phases of a transaction, from what the prover is doing: the host shows them as steps.
   let chonkStarted = 0
   onBbCall((command, phase, ms) => {
+    if (command.startsWith('Chonk')) mark(`prove: ${command} ${phase}${ms === undefined ? '' : ` ${Math.round(ms)} ms`}`)
     if (command === 'ChonkStart' && phase === 'start') {
       chonkStarted = performance.now()
       progress('proving', 'Proving the Aztec transaction')
@@ -427,7 +494,17 @@ function start() {
       const result = await fn(args ?? {})
       post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result })
     } catch (error: any) {
-      post({ type: 'result', id, cmd, ok: false, wallMs: Math.round(performance.now() - t0), error: String(error?.message ?? error), stack: String(error?.stack ?? '') })
+      post({
+        type: 'result',
+        id,
+        cmd,
+        ok: false,
+        wallMs: Math.round(performance.now() - t0),
+        error: String(error?.message ?? error),
+        stack: String(error?.stack ?? ''),
+        errorName: error instanceof Error ? error.name : `non-Error ${describeThrown(error)}`,
+        steps: recentSteps(),
+      })
     }
   }
 }

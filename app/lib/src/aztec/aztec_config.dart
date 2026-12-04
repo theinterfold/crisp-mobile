@@ -6,7 +6,7 @@ class AztecPollConfig {
     this.serverUrl = 'https://private-crisp.theinterfold.com/aztec',
     this.chainId = 11155111,
     this.rpcUrl = 'https://ethereum-sepolia.publicnode.com',
-    this.board = '0x0faB5C8fBBBb45E26bf4eedaB5Cc1a15e4223AA3',
+    this.board = '0x7c0C37ccb855Dccb00375627235cB459776d9A4B',
     this.interfold = '0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB',
     this.aztecNodeUrl = 'https://aztec-testnet.drpc.org',
     this.aztecExplorerUrl = 'https://testnet.aztecscan.xyz',
@@ -14,6 +14,7 @@ class AztecPollConfig {
     this.ipfsGateway = 'https://ivory-dark-lion-433.mypinata.cloud/ipfs/',
     this.zkPassportDomain = 'poll.theinterfold.com',
     this.returnLink = 'crispvote://passport',
+    this.zkPassportAztecNetwork = 'aztec_testnet',
   });
 
   final String serverUrl;
@@ -32,6 +33,19 @@ class AztecPollConfig {
 
   /// The domain the `CrispAztec` contract was deployed with. ZKPassport shows it to voters and derives the proof's identifier from it.
   final String zkPassportDomain;
+
+  /// The Aztec network the ZKPassport proof is also bound to (`aztec_testnet` or `aztec`), or null for the account only. It must match
+  /// the deployed `CrispAztec`: the one of the board above (CRISP PR #27) verifies a proof bound to the network; an older verifier commits
+  /// to `user_address` alone and rejects a chain-bound proof with "param commitment mismatch".
+  final String? zkPassportAztecNetwork;
+
+  /// The network the request also binds the proof to, or null for the account only. Anything but `aztec` / `aztec_testnet` throws.
+  String? get aztecNetwork {
+    final explicit = zkPassportAztecNetwork;
+    if (explicit == null) return null;
+    if (explicit == 'aztec' || explicit == 'aztec_testnet') return explicit;
+    throw StateError('zkPassportAztecNetwork must be aztec or aztec_testnet, not "$explicit".');
+  }
 
   /// The link the ZKPassport app opens when the voter is done: it brings this app to the front.
   final String returnLink;

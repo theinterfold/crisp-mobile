@@ -23,7 +23,46 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 - `crisp_core` exports `bbapi_call(bytes) -> bytes` (the C `bbapi` of the linked Barretenberg). The
   BN254 SRS is the one `init_srs` loads for ballots. The engine sends only the Grumpkin SRS (4 MB).
 - The PXE store is persistent (OPFS in the WebView). The worker falls back to a memory store when the
-  persistent store does not open in 45 s.
+  persistent store does not open in 15 s, and the app says so ("The wallet store did not open; using a
+  temporary one").
+- The engine starts in the background when the app opens (`AztecPolls.connect`: SRS check, WebView,
+  worker, account, poll contract). Registration and voting share that start, or start it again if it
+  failed. While it runs, the step and its elapsed time show (`StartStep`; the worker reports
+  `connect` progress events).
+- The Sepolia ballot proof peaks at about 4 GiB, so while one is made the app stops the engine (the WebView:
+  about 340 MB of footprint idle on the simulator, plus the GPU process) and starts it again afterwards
+  (`BallotProving`, `AztecEngine.pause` / `resume`). Polls reads wait meanwhile.
+- The ZKPassport registry was upgraded on 2 Dec 2025, and `@zkpassport/aztec` 0.1.0-beta still bundles
+  the previous artifact. `web/src/register.ts` registers with the artifact of the deployed build
+  (`web/src/zkpassport-registry/`, pinned to a zkpassport-packages commit), which
+  `registerZKPassportRegistry` accepts only when its class is the registry's current class on the node.
+  The CrispAztec of the board differs from the one `@crisp-e3/aztec` 0.29.0 bundles in its class and in the proof capsule
+  (`vk ‖ proof ‖ public_inputs ‖ circuit_version`), so `register.ts` connects with the vendored artifact of CRISP PR #27
+  and builds that capsule.
+- The native prover patch (`Barretenberg.new`, `web/src/native-bb.ts`) runs when that module loads, in every evaluation of the worker: in
+  WKWebView the worker's entry chunk is evaluated twice (the dynamic chunks import it again), and the PXE's prover uses the second copy,
+  which an install in `start()` left unpatched. That copy proved in WASM inside the WebView, with bb.js's IndexedDB SRS cache; the
+  failures "Attempt to get a record from database without an in-progress transaction" and "rejected with null" came from there. The
+  worker's trace list and bbapi statistics live on the worker's global for the same reason. A ClientIVC proof of an empty transaction
+  takes 2.3 s natively (13 s in WASM) on the simulator.
+- `scripts/check-worker-idb.mjs` (run by `build-web.sh`) fails the build if any chunk the worker loads mentions IndexedDB, and in the
+  worker's bundle `idb-keyval` is replaced by a module that throws.
+- The engine worker uses no IndexedDB: bb.js's `GrumpkinCrs` caches the SRS in it (idb-keyval, a connection kept for the worker's
+  life, which WebKit can drop while iOS suspends the app), so `native-bb.ts` downloads the Grumpkin points itself (HTTP cache).
+  A failed command returns the error's name, the last steps the worker took (`trace.ts`) and its stack; the app shows them behind the
+  message (`EngineException.diagnostics`).
+- The PXE's operation queue crashes on a rejection with `null` ("null is not an object (evaluating 'e.name')") and hides the real error.
+  `nameNonErrorRejections` (worker.ts) turns such a rejection into an `Error` naming the stage, the value and what the PXE was doing.
+  `src/acvm-shim.ts` (a Vite alias of `@aztec-foundation/noir-acvm_js`) does the same for the ACVM and its oracle callbacks, naming the
+  circuit, the time and the last oracle. The source of the `null` seen on an iPhone after the ZKPassport hand-off is not found yet.
+- A proof of a mock (test) document (nullifier type 2 or 3, public input `K + 2`) is refused when the proof arrives if the poll takes real
+  documents only (`selectOuterProof`); the contract would reject it with "nullifier type requires dev mode" after the simulation. The
+  proof capsule built by `register.ts` equals, field for field, the verifier fixture of CRISP PR #27 (`AGE_FIXTURE_BLOB`).
+- A failed command's error has a "Copy details" button: the message, the error name, the worker's last 60 steps (including `register:`,
+  `prove:` ClientIVC phases and the native `bbapi` calls over 1 s or that failed) and the full stack.
+- The ZKPassport SDK deletes the IndexedDB database `keyval-store` once per origin; bb.js keeps the worker's Grumpkin
+  SRS in it. The page marks the SDK's migration as done (`keepBbCache`), because the delete blocks on the worker's open
+  connection and hangs the SDK's verification, or races the worker's open.
 - The Aztec account keys (`secret`, `salt`, `signingKey`) and one EVM slot key per poll are in the OS
   keystore (`flutter_secure_storage`). The engine receives the account keys at start.
 - Ethereum reads (board, Interfold, program, IPFS metadata) run in the page with viem. The list shows
@@ -35,7 +74,11 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 1. The app reads the poll and its rules from Ethereum, and the round from Aztec's public logs.
 2. The engine builds the same request as `crisp-signal/app/src/lib/zkpassport.ts`: domain
    `poll.theinterfold.com`, the program's `scopeOf(e3Id)`, `compressed` mode, `NON_SALTED`
-   identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`.
+   identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`, `bind(chain, <Aztec network>)`.
+   The proof is bound to the Aztec account and to the network (`bind(chain, aztec_testnet)`):
+   `AztecPollConfig.zkPassportAztecNetwork` is `aztec_testnet`, which the CrispAztec of the board (CRISP PR #27)
+   verifies. Null binds the account only, for a contract with an older verifier (it commits to `user_address`
+   alone, and a chain-bound proof fails with "param commitment mismatch"). An unknown value is refused.
 3. `url_launcher` opens `request.url` (`https://zkpassport.id/r?...`) as a universal link. The
    request carries the return link `crispvote://passport`. The scheme is in `Info.plist` and the
    Android manifest. The link only brings the app to the front.
@@ -81,7 +124,7 @@ The staging counter is used before staging, as in the web app.
 
 Use the poll web app's flow (`CreatePoll.tsx`): pin the metadata (`crisp-signal/poll@1`) to IPFS,
 approve the fee token (MockUSDC), then call `createPoll` of the board
-`0x0faB5C8fBBBb45E26bf4eedaB5Cc1a15e4223AA3` (Sepolia). Rules for the test poll: 2 options,
+`0x9F2b02cacCC113F330d9803a118BD2E46F62BfA0` (Sepolia). Rules for the test poll: 2 options,
 `minAge` 18, `allowMockDocuments` false, `nationalityMode` 0, parameter set 4 (insecure-64),
 committee size 0 (minimum), crypto config id `0xd76c4f52…07f4`. The input window must start at least
 2916 s after the request (936 randomness + 180 sortition + 1800 DKG). Watch for `KeyPublished` on
