@@ -9,7 +9,13 @@
 const shared = globalThis as unknown as { crispTrace?: string[] }
 const steps: string[] = (shared.crispTrace ??= [])
 
+import { phase } from './perf'
+
+/** The marks that start a phase of the command; the PXE's own sync, anchor and native-call marks happen inside one. */
+const insideAPhase = /^(pxe|acvm|bbapi) |^prove: Chonk(?!Start)/
+
 export function mark(step: string) {
+  if (!insideAPhase.test(step)) phase(step)
   steps.push(`${Math.round(performance.now() / 1000)}s ${step}`)
   if (steps.length > 60) steps.shift()
 }
