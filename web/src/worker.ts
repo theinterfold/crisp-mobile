@@ -11,7 +11,7 @@ import type { CrispAztec } from '@crisp-e3/aztec/passport'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
-import { perfMark, perfSince, recordRpc, recordSync } from './perf'
+import { perfMark, perfSince, recordRetry, recordRpc, recordSync, startLagSampler } from './perf'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -81,12 +81,58 @@ function timeNodeCalls<T extends object>(node: T): T {
   })
 }
 
+/**
+ * The node client's own transport retries a failed request after 1, 2 and 3 s, silently, so a phone whose requests fail shows only slow
+ * calls. This one retries sooner (0.5, 1, 2 s) and counts each retry (and its first error) in the command's perf table.
+ */
+async function nodeFetch(host: string, body: unknown, extraHeaders: Record<string, string> = {}, noRetry?: boolean) {
+  const [{ defaultFetch }, { NoRetryError }] = await Promise.all([import('@aztec-labs/foundation/json-rpc/client'), import('@aztec-labs/foundation/retry')])
+  const delays = [500, 1000, 2000]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await defaultFetch(host, body, extraHeaders, noRetry ?? false)
+    } catch (error) {
+      if (error instanceof NoRetryError || attempt >= delays.length) throw error
+      recordRetry(error instanceof Error ? error.message : String(error))
+      await new Promise((resolve) => setTimeout(resolve, delays[attempt]))
+    }
+  }
+}
+
+/** A contract instance of an address never changes during a session (the PXE asks the node again for the same few contracts). */
+const instances = new Map<string, Promise<unknown>>()
+const cachedInstances = <T extends object>(node: T): T => {
+  const getContract = (node as any).getContract.bind(node)
+  const cached = (address: { toString(): string }, ...rest: unknown[]) => {
+    const key = `${address}|${rest.map(String).join(',')}`
+    let pending = instances.get(key)
+    if (!pending) {
+      pending = getContract(address, ...rest).then(
+        (instance: unknown) => {
+          if (instance === undefined) instances.delete(key)
+          return instance
+        },
+        (error: unknown) => {
+          instances.delete(key)
+          throw error
+        },
+      )
+      instances.set(key, pending!)
+    }
+    return pending
+  }
+  return new Proxy(node, { get: (target, property, receiver) => (property === 'getContract' ? cached : Reflect.get(target, property, receiver)) })
+}
+
 const getNode = () =>
-  (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) => timeNodeCalls(createAztecNodeClient(config!.nodeUrl))))
+  (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) =>
+    timeNodeCalls(cachedInstances(createAztecNodeClient(config!.nodeUrl, { fetch: nodeFetch as never }))),
+  ))
 
 async function init(args: Json): Promise<Json> {
   config = { nodeUrl: args.nodeUrl, aztecContract: args.aztecContract, interfold: args.interfold }
   nodePromise = undefined
+  instances.clear()
   return { ok: true }
 }
 
@@ -187,6 +233,39 @@ function nameNonErrorRejections(wallet: any) {
     }, options)
 }
 
+/**
+ * How the next transaction waits. `EmbeddedWallet.sendTx` first simulates the whole transaction (the private execution once more, and the
+ * public part on the node) only to estimate gas and to collect authwit requests, then proves it, which runs the private execution again. A
+ * phone pays for both. `BaseWallet.sendTx` (the wallet's parent class) is the same send without that simulation: it declares the network's
+ * per-tx gas limit, which is what the wallet does when no limits are given, and the fee is charged for the gas used, not the limit. Our
+ * transactions need no authwit (the account signs its own call). The only thing lost is an early error for a call that reverts in its public
+ * part, which the receipt now reports.
+ */
+const sendMode = { wait: 'included' as 'included' | 'accepted', preSimulate: false }
+
+function sendWithoutPreSimulation(wallet: any, wallets: any, contracts: any, stdlibTx: any) {
+  const base = Object.getPrototypeOf(wallets.EmbeddedWallet.prototype)?.sendTx
+  if (typeof base !== 'function' || typeof wallet.pxe?.sync !== 'function') {
+    console.warn('the wallet has another shape; transactions keep its pre-simulation')
+    return
+  }
+  const withPreSimulation = wallet.sendTx.bind(wallet)
+  wallet.sendTx = async (payload: unknown, opts: Json) => {
+    // `emptyTransaction` can turn the pre-simulation back on, to measure what it costs.
+    if (sendMode.preSimulate) return withPreSimulation(payload, opts)
+    mark('send: sync with the node')
+    await wallet.pxe.sync()
+    mark('send: prove and send')
+    const accepted = sendMode.wait === 'accepted'
+    const sent = await base.call(wallet, payload, {
+      ...opts,
+      wait: accepted ? contracts.NO_WAIT : { waitForStatus: stdlibTx.TxStatus.PROPOSED },
+    })
+    // The callers read `receipt.txHash`; a transaction that was not waited for has the hash only.
+    return accepted ? { ...sent, receipt: { txHash: sent.txHash, blockNumber: undefined } } : sent
+  }
+}
+
 /** The part of `connect` that is running, shown by the host ("Starting the Aztec engine"). */
 const connectStep = (label: string) => progress('connect', label)
 
@@ -210,7 +289,7 @@ async function openSession(args: Json): Promise<Json> {
   const mods = await timed('import_modules', timings, async () => {
     // Everything a later command imports is loaded here, once: the page's server can be gone when the app returns from the background, and a
     // chunk that was not loaded yet then fails to import ("Importing a module script failed.").
-    const [fee, contracts, bn254, constants, fpcMod, wallets, kv, passport] = await Promise.all([
+    const [fee, contracts, bn254, constants, fpcMod, wallets, kv, passport, , , , stdlibTx] = await Promise.all([
       import('@aztec-labs/aztec.js/fee'),
       import('@aztec-labs/aztec.js/contracts'),
       import('@aztec-labs/foundation/curves/bn254'),
@@ -222,8 +301,9 @@ async function openSession(args: Json): Promise<Json> {
       import('@crisp-e3/aztec'),
       import('@crisp-e3/sdk'),
       import('./register'),
+      import('@aztec-labs/stdlib/tx'),
     ] as const)
-    return { fee, contracts, bn254, constants, fpcMod, wallets, kv, passport }
+    return { fee, contracts, bn254, constants, fpcMod, wallets, kv, passport, stdlibTx }
   })
   const { Fq, Fr } = mods.bn254
   const node = await getNode()
@@ -252,6 +332,7 @@ async function openSession(args: Json): Promise<Json> {
     }
   })
   nameNonErrorRejections(wallet)
+  sendWithoutPreSimulation(wallet, mods.wallets, mods.contracts, mods.stdlibTx)
   try {
     connectStep('Creating your Aztec account')
     const account = await timed('create_account', timings, () =>
@@ -377,6 +458,7 @@ async function stage(args: Json): Promise<Json> {
   const staged = { e3Id, slot: args.slot as Address, ciphertext, ciphertextCommitment: args.ciphertextCommitment as Hex, parentIndexPlusOne: args.parentIndexPlusOne as number }
   const census = { leaves: (args.census.leaves as string[]).map((leaf) => BigInt(leaf)), root: BigInt(args.census.root) }
   const timings: Record<string, number> = {}
+  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
 
   mark('stage: prove the staging pass')
   progress('pass', 'Proving you hold a registered slot, without saying which')
@@ -400,12 +482,17 @@ async function stage(args: Json): Promise<Json> {
   progress('staging', 'Staging the encrypted ballot with the CRISP server')
   const attestation: InputAttestation = await timed('stage_input', timings, () => stageInput(args.serverUrl, { ...staged, stagingPass }))
 
+  // Each part after the server's answer is timed on its own: a phone showed 30 s here while the server answered in under a second.
+  mark('stage: check the attestation')
+  const checking = performance.now()
   const encryptedVoteHash = keccak256(bytesToHex(ciphertext))
   const id = inputId({ program, e3Id, encryptedVoteHash, commitment: staged.ciphertextCommitment, slot: staged.slot, parentIndexPlusOne: staged.parentIndexPlusOne })
   if (attestation.inputId !== id || attestation.encryptedVoteHash !== encryptedVoteHash) throw new Error('The server attested a different input than the one built')
   const attested = availabilityDigest({ l1ChainId, program, e3Id, inputId: id, expiresAt: attestation.expiresAt })
   if (!(await isSignedBy(attested, attestation.signature, args.availabilitySigner))) throw new Error('The attestation is not signed by the availability signer')
-  return { attestation, timings }
+  timings['attestation_check'] = Math.round(performance.now() - checking)
+  // `bbCalls` says whether the staging pass proof ran on the native prover (calls to `/__bbapi`) or somewhere else.
+  return { attestation, timings, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
 }
 
 const toBigints = (fields: string[]): bigint[] => fields.map((field) => BigInt(field))
@@ -438,14 +525,51 @@ async function cast(args: Json): Promise<Json> {
     attestation: { ...attestation, expiresAt: BigInt(attestation.expiresAt) },
     stagingCounter: args.stagingCounter,
   }
-  mark('cast: simulate, prove and send')
+  mark('cast: prepare')
   progress('preparing', 'Running the cast transaction in the Aztec simulator')
-  const sent = await timed('cast_total', timings, () => client.cast(castArguments))
-  return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+  // The ballot is cast once the node accepted the transaction; `confirm` follows its inclusion.
+  sendMode.wait = 'accepted'
+  try {
+    const sent = await timed('cast_total', timings, () => client.cast(castArguments))
+    return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+  } finally {
+    sendMode.wait = 'included'
+  }
+}
+
+/**
+ * Where a transaction the node accepted ended up. `failed` is only a receipt that says so: the node dropped the transaction (after a short
+ * grace, as `waitForTx` allows) or it was mined and reverted. A deadline, a failed `getTxReceipt` call and anything else says nothing about
+ * the transaction, so the answer is `unknown` and the host asks again.
+ */
+async function confirm(args: Json): Promise<Json> {
+  const { TxHash, TxStatus } = await import('@aztec-labs/stdlib/tx')
+  const node = await getNode()
+  const hash = TxHash.fromString(args.txHash as string)
+  const deadline = Date.now() + ((args.timeoutSec as number | undefined) ?? 120) * 1000
+  const startedAt = Date.now()
+  const DROPPED_GRACE_MS = 5000
+  let lastError: string | undefined
+  while (Date.now() < deadline) {
+    try {
+      const receipt = await node.getTxReceipt(hash)
+      lastError = undefined
+      if (receipt.isDropped()) {
+        if (Date.now() - startedAt > DROPPED_GRACE_MS) return { state: 'failed', error: `The node dropped the transaction. ${receipt.error ?? ''}`.trim() }
+      } else if (receipt.isMined()) {
+        if (!receipt.hasExecutionSucceeded()) return { state: 'failed', error: `The transaction reverted: ${receipt.executionResult}. ${receipt.error ?? ''}`.trim() }
+        return { state: 'included', status: String(receipt.status ?? TxStatus.PROPOSED), blockNumber: receipt.blockNumber === undefined ? undefined : Number(receipt.blockNumber) }
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+  }
+  return { state: 'unknown', error: lastError ?? 'The transaction is not in a block yet' }
 }
 
 /** A real, cheap private transaction (an empty call batch, fee paid by the SponsoredFPC): proves the engine and native proving work end to end. */
-async function emptyTransaction(): Promise<Json> {
+async function emptyTransaction(args: Json): Promise<Json> {
   const { session } = requireClient()
   const { BatchCall } = await import('@aztec-labs/aztec.js/contracts')
   const timings: Record<string, number> = {}
@@ -453,7 +577,8 @@ async function emptyTransaction(): Promise<Json> {
   pxeTimings.simulateMs = []
   pxeTimings.witnessMs = []
   pxeTimings.chonkMs = []
-  const result = await timed('send_total', timings, () => new BatchCall(session.wallet, []).send({ from: session.address, fee: session.fee }))
+  sendMode.preSimulate = args.preSimulate === true
+  const result = await timed('send_total', timings, () => new BatchCall(session.wallet, []).send({ from: session.address, fee: session.fee })).finally(() => (sendMode.preSimulate = false))
   const receipt = (result as { receipt?: Json }).receipt ?? (result as Json)
   return {
     txHash: receipt.txHash?.toString(),
@@ -483,6 +608,7 @@ const commands: Record<string, (args: Json) => Promise<Json>> = {
   slotHead,
   stage,
   cast,
+  confirm,
   emptyTransaction,
   stop,
 }
@@ -499,6 +625,8 @@ function start() {
       onLog(level, args)
     }
   }
+  // A stall of a second or more is reported at once, with the clock time it ended, so the host can line it up with its own timeline.
+  startLagSampler((lateMs) => post({ type: 'diag', source: 'worker', text: `event loop stalled ${(lateMs / 1000).toFixed(1)} s, ended ${new Date().toISOString().slice(11, 23)}` }))
   self.addEventListener('error', (e) => onLog('error', [`worker error ${e.message} @ ${e.filename}:${e.lineno}`]))
   self.addEventListener('unhandledrejection', (e) => onLog('error', [`unhandledrejection ${e.reason?.stack ?? e.reason}`]))
 
@@ -516,20 +644,22 @@ function start() {
       progress('sending', 'Sending the transaction to Aztec')
     }
     if (ms !== undefined && ms > 500) console.info(`[bb] ${command} ${ms.toFixed(0)} ms`)
+    if (ms !== undefined && ms >= 2000) post({ type: 'diag', source: 'worker', text: `bbapi ${command} took ${(ms / 1000).toFixed(1)} s, answered ${new Date().toISOString().slice(11, 23)}` })
   })
 
   self.onmessage = async (event: MessageEvent<{ id: number; cmd: string; args?: Json }>) => {
     const { id, cmd, args } = event.data
     const t0 = performance.now()
+    const quiet = cmd === 'roundLogs' || cmd === 'confirm'
     const perfFrom = perfMark()
     // The trace says which command a failure belongs to; the poll refresh would only crowd it.
-    if (cmd !== 'roundLogs') mark(`command ${cmd} started`)
+    if (!quiet) mark(`command ${cmd} started`)
     try {
       const fn = commands[cmd]
       if (!fn) throw new Error(`unknown command ${cmd}`)
       const result = await fn(args ?? {})
-      if (cmd !== 'roundLogs') mark(`command ${cmd} done in ${Math.round(performance.now() - t0)} ms`)
-      post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result, perf: cmd === 'roundLogs' ? undefined : perfSince(perfFrom) })
+      if (!quiet) mark(`command ${cmd} done in ${Math.round(performance.now() - t0)} ms`)
+      post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result, perf: quiet ? undefined : perfSince(perfFrom) })
     } catch (error: any) {
       post({
         type: 'result',

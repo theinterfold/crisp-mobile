@@ -90,4 +90,23 @@ window.engine = {
   },
 }
 
+// Diagnostics: is the engine page visible to WebKit, and does its main thread stall? (see engine.dart `diagLog`)
+const clock = () => new Date().toISOString().slice(11, 23)
+const diag = (text: string) => toHost({ type: 'diag', source: 'page', text })
+diag(`visibility ${document.visibilityState}, hidden=${document.hidden}, focus=${document.hasFocus()}, ${innerWidth}x${innerHeight}`)
+document.addEventListener('visibilitychange', () => diag(`visibilitychange -> ${document.visibilityState} at ${clock()}`))
+window.addEventListener('pagehide', () => diag(`pagehide at ${clock()}`))
+window.addEventListener('pageshow', () => diag(`pageshow at ${clock()}`))
+document.addEventListener('freeze', () => diag(`freeze at ${clock()}`))
+document.addEventListener('resume', () => diag(`resume at ${clock()}`))
+{
+  let expected = performance.now() + 100
+  setInterval(() => {
+    const now = performance.now()
+    const late = now - expected
+    expected = now + 100
+    if (late >= 1000) diag(`main thread stalled ${(late / 1000).toFixed(1)} s, ended ${clock()}, ${document.visibilityState}`)
+  }, 100)
+}
+
 toHost({ type: 'pageReady' })

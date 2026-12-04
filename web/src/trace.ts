@@ -12,7 +12,7 @@ const steps: string[] = (shared.crispTrace ??= [])
 import { phase } from './perf'
 
 /** The marks that start a phase of the command; the PXE's own sync, anchor and native-call marks happen inside one. */
-const insideAPhase = /^(pxe|acvm|bbapi) |^prove: Chonk(?!Start)/
+const insideAPhase = /^(pxe|acvm|bbapi) |^prove: Chonk(?!Start|Prove|CompressProof)/
 
 export function mark(step: string) {
   if (!insideAPhase.test(step)) phase(step)
