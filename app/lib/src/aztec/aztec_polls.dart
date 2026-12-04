@@ -107,16 +107,11 @@ class AztecPolls {
     return _deployment = Deployment(json['program'] as String, json['interfold'] as String, json['aztecContract'] as String);
   }
 
-  /// The e3 ids of every round of the Aztec program that this app can list: the polls of the board and every round the CRISP server
-  /// knows, newest first.
+  /// The e3 ids of the polls of the board, newest first.
   Future<List<BigInt>> roundIds() async {
     await engine.ensureStarted();
     final board = (await engine.callRaw('l1.boardRounds', const {}, const Duration(minutes: 2)) as List<dynamic>).map((id) => BigInt.parse(id as String));
-    final known = await server.allRounds().then((list) => list.map((r) => r.e3Id)).catchError((Object e) {
-      debugPrint('[polls] state/all failed: $e');
-      return <BigInt>[];
-    });
-    return {...board, ...known}.toList()..sort((a, b) => b.compareTo(a));
+    return board.toList()..sort((a, b) => b.compareTo(a));
   }
 
   /// One round with the rules from Ethereum and, for a poll of the board, its title and options.

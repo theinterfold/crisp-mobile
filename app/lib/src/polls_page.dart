@@ -6,12 +6,14 @@ import 'aztec/aztec_polls.dart';
 import 'aztec/poll_models.dart';
 import 'poll_detail_page.dart';
 import 'ui/errors.dart';
+import 'ui/format.dart';
 import 'ui/poll_widgets.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
 
-/// The Aztec polls: the poll board on Sepolia lists them, each collects its ballots privately on Aztec. A voter registers once with a
-/// passport (ZKPassport) and votes from the phone, which makes every proof natively.
+/// The home of the app: the polls of the poll board on Sepolia (poll.theinterfold.com), open ones first, then upcoming, then past. Each
+/// collects its ballots privately on Aztec. A voter registers once with a passport (ZKPassport) and votes from the phone, which makes every
+/// proof natively.
 class PollsPage extends StatefulWidget {
   const PollsPage({super.key, required this.polls});
 
@@ -22,13 +24,12 @@ class PollsPage extends StatefulWidget {
 }
 
 class _PollsPageState extends State<PollsPage> {
-  static const _pageSize = 6;
+  static const _pastPageSize = 6;
 
   List<BigInt>? _ids;
   final _polls = <BigInt, Poll>{};
-  int _shown = _pageSize;
+  int _pastShown = _pastPageSize;
   Object? _error;
-  bool _loadingMore = false;
   bool _openedFirst = false;
   Timer? _refresh;
 
@@ -45,7 +46,7 @@ class _PollsPageState extends State<PollsPage> {
     super.dispose();
   }
 
-  /// The ids of every round, then the details of the ones on screen: the newest rounds first, more on demand.
+  /// The ids of the board's polls, then the details of every one: the groups (open, upcoming, past) need each poll's stage and window.
   Future<void> _load() async {
     try {
       final ids = await widget.polls.roundIds();
@@ -54,11 +55,21 @@ class _PollsPageState extends State<PollsPage> {
         _ids = ids;
         _error = null;
       });
-      await _loadShown();
-      // `--dart-define=OPEN_FIRST_POLL=1` opens the newest poll at launch (screenshots, simulator tests).
-      if (const bool.fromEnvironment('OPEN_FIRST_POLL') && !_openedFirst && ids.isNotEmpty && _polls[ids.first] != null && mounted) {
+      final loaded = await Future.wait(ids.map((id) => widget.polls.loadRound(id).then<Poll?>((p) => p).catchError((Object e) {
+            debugPrint('polls: round $id failed: $e');
+            return null;
+          })));
+      if (!mounted) return;
+      setState(() {
+        for (final poll in loaded) {
+          if (poll != null) _polls[poll.e3Id] = poll;
+        }
+      });
+      // `--dart-define=OPEN_FIRST_POLL=1` opens the first poll of the list at launch (screenshots, simulator tests).
+      final first = _open().firstOrNull ?? _upcoming().firstOrNull ?? _past().firstOrNull;
+      if (const bool.fromEnvironment('OPEN_FIRST_POLL') && !_openedFirst && first != null && mounted) {
         _openedFirst = true;
-        unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PollDetailPage(polls: widget.polls, poll: _polls[ids.first]!))));
+        unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PollDetailPage(polls: widget.polls, poll: first))));
       }
     } catch (e) {
       debugPrint('polls: load failed: $e');
@@ -66,72 +77,80 @@ class _PollsPageState extends State<PollsPage> {
     }
   }
 
-  Future<void> _loadShown() async {
-    final ids = _ids;
-    if (ids == null) return;
-    final wanted = ids.take(_shown).toList();
-    final loaded = await Future.wait(wanted.map((id) => widget.polls.loadRound(id).then<Poll?>((p) => p).catchError((Object e) {
-          debugPrint('polls: round $id failed: $e');
-          return null;
-        })));
-    if (!mounted) return;
-    setState(() {
-      for (final poll in loaded) {
-        if (poll != null) _polls[poll.e3Id] = poll;
-      }
-    });
-  }
+  /// Polls taking ballots now, the ones closing first on top.
+  List<Poll> _open() => _polls.values.where((p) => p.phase(_now, null) == PollPhase.open).toList()..sort((a, b) => a.closesAt.compareTo(b.closesAt));
 
-  Future<void> _more() async {
-    setState(() {
-      _shown += _pageSize;
-      _loadingMore = true;
-    });
-    await _loadShown();
-    if (mounted) setState(() => _loadingMore = false);
-  }
+  /// Polls not open yet (scheduled, or waiting for their committee key), the ones opening first on top.
+  List<Poll> _upcoming() => _polls.values.where((p) => const {PollPhase.scheduled, PollPhase.preparing}.contains(p.phase(_now, null))).toList()
+    ..sort((a, b) => a.opensAt.compareTo(b.opensAt));
+
+  /// Polls that are over, the most recent on top.
+  List<Poll> _past() => _polls.values
+      .where((p) => !const {PollPhase.open, PollPhase.scheduled, PollPhase.preparing}.contains(p.phase(_now, null)))
+      .toList()
+    ..sort((a, b) => b.closesAt.compareTo(a.closesAt));
 
   int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  Widget _item(Poll poll, {bool current = false}) => PollListItem(
+        poll: poll,
+        now: _now,
+        current: current,
+        onTap: () async {
+          await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PollDetailPage(polls: widget.polls, poll: poll)));
+          unawaited(_load());
+        },
+      );
+
+  List<Widget> _group(String title, List<Poll> polls, {bool current = false}) => [
+        const SizedBox(height: 8),
+        Semantics(header: true, child: Text(title, style: AppText.section)),
+        const SizedBox(height: 8),
+        for (var i = 0; i < polls.length; i++) ...[
+          if (i > 0) const SizedBox(height: 12),
+          _item(polls[i], current: current),
+        ],
+      ];
 
   @override
   Widget build(BuildContext context) {
     final ids = _ids;
-    final shown = ids?.take(_shown).toList() ?? const <BigInt>[];
+    final loaded = ids != null && _polls.length == ids.length;
+    final open = _open();
+    final upcoming = _upcoming();
+    final past = _past();
+    final shownPast = past.take(_pastShown).toList();
     return PageFrame(
       onRefresh: _load,
       children: [
-        const PageTitle('Polls', subtitle: 'Private polls on Aztec'),
+        const PageTitle('Vote', subtitle: 'Private polls on Aztec'),
         if (_error != null) ...[
           Notice(error: _errorFor(_error!), onRetry: _load),
           const SizedBox(height: 12),
         ],
         if (ids == null && _error == null) const _ListSkeleton(),
-        if (ids != null && ids.isEmpty)
-          const Panel(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('No polls yet', style: AppText.headline),
-              SizedBox(height: 4),
-              Text('There is no poll. Pull down to refresh.', style: AppText.bodyMuted),
-            ]),
-          ),
-        for (var i = 0; i < shown.length; i++) ...[
-          if (i > 0) const SizedBox(height: 12),
-          if (_polls[shown[i]] case final poll?)
-            PollListItem(
-              poll: poll,
-              now: _now,
-              current: i == 0,
-              onTap: () async {
-                await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PollDetailPage(polls: widget.polls, poll: poll)));
-                unawaited(_load());
-              },
-            )
-          else
-            const _ListSkeleton(),
-        ],
-        if (ids != null && ids.length > _shown) ...[
-          const SizedBox(height: 12),
-          AppButton(label: _loadingMore ? 'Loading…' : 'Show older rounds (${ids.length - _shown})', kind: ButtonKind.outline, onPressed: _loadingMore ? null : _more),
+        if (ids != null && !loaded && _polls.isEmpty && _error == null) const _ListSkeleton(),
+        if (ids != null && (loaded || _polls.isNotEmpty)) ...[
+          if (open.isNotEmpty) ..._group('Open now', open, current: true),
+          if (open.isEmpty)
+            Panel(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('No open poll right now', style: AppText.headline),
+                const SizedBox(height: 4),
+                Text(
+                  upcoming.isEmpty ? 'There is no poll to vote in at the moment. Pull down to refresh.' : 'The next poll opens ${formatLocal(upcoming.first.opensAt)}.',
+                  style: AppText.bodyMuted,
+                ),
+              ]),
+            ),
+          if (upcoming.isNotEmpty) ..._group('Upcoming', upcoming),
+          if (past.isNotEmpty) ...[
+            ..._group('Past', shownPast),
+            if (past.length > _pastShown) ...[
+              const SizedBox(height: 12),
+              AppButton(label: 'Show older polls (${past.length - _pastShown})', kind: ButtonKind.outline, onPressed: () => setState(() => _pastShown += _pastPageSize)),
+            ],
+          ],
         ],
         const SizedBox(height: 16),
         const Meta('A poll takes your vote on Aztec. Register once with a passport; the poll never learns who you are.'),
