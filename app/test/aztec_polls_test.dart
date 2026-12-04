@@ -1,3 +1,6 @@
+import 'dart:math';
+
+import 'package:app/src/aztec/aztec_polls.dart';
 import 'package:app/src/aztec/poll_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -71,5 +74,38 @@ void main() {
     final status = _status(keyPublished: true, members: ['0xF9e77cd6796E92B2c98Cf6350281611cBE02670B']);
     expect(status.isRegistered('0xf9e77cd6796e92b2c98cf6350281611cbe02670b'), isTrue);
     expect(status.isRegistered('0x0000000000000000000000000000000000000001'), isFalse);
+  });
+
+  group('mask target', () {
+    const own = '0x00000000000000000000000000000000000000a1';
+    const members = [own, '0x00000000000000000000000000000000000000b2', '0x00000000000000000000000000000000000000c3'];
+
+    test('"my own ballot" masks this phone\'s slot and needs one', () {
+      expect(maskSlot(MaskTarget.self, ownSlot: own, members: members), own);
+      expect(() => maskSlot(MaskTarget.self, ownSlot: null, members: members), throwsA(isA<PollBlocked>()));
+    });
+
+    test('"a random voter" picks a registered slot, each with the same chance', () {
+      final random = Random(7);
+      final counts = <String, int>{};
+      for (var i = 0; i < 3000; i++) {
+        final slot = maskSlot(MaskTarget.random, ownSlot: own, members: members, random: random);
+        counts[slot] = (counts[slot] ?? 0) + 1;
+      }
+      expect(counts.keys.toSet(), members.toSet());
+      for (final count in counts.values) {
+        expect(count, inInclusiveRange(850, 1150));
+      }
+    });
+
+    test('with nobody registered there is no one to mask', () {
+      expect(() => maskSlot(MaskTarget.random, ownSlot: null, members: const []), throwsA(isA<PollBlocked>()));
+    });
+  });
+
+  test('a mask lists its own steps, a vote its own', () {
+    expect(castStepLabel(CastStep.encrypt, mask: true), 'Encrypt an empty ballot');
+    expect(castStepLabel(CastStep.encrypt, mask: false), 'Encrypt the ballot');
+    expect(castStepLabel(CastStep.pass, mask: true), castStepLabel(CastStep.pass, mask: false));
   });
 }

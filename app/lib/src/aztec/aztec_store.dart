@@ -88,11 +88,43 @@ class VoteRecord {
   Map<String, dynamic> toJson() => {'tx': tx, 'at': at, 'option': option, 'outcome': outcome.name};
 }
 
+/// One mask this phone sent, by its transaction hash: an empty ballot staged for [slot] (the phone's own, or another voter's). Kept apart
+/// from the votes, so a mask never touches the phone's current vote. The outcome is kept per transaction, as for a vote.
+class MaskRecord {
+  MaskRecord(this.tx, this.at, this.slot, [this.outcome = VoteOutcome.pending]);
+
+  factory MaskRecord.fromJson(Map<String, dynamic> json) => MaskRecord(
+        json['tx'] as String,
+        json['at'] as int,
+        json['slot'] as String,
+        VoteOutcome.values.byName(json['outcome'] as String? ?? 'pending'),
+      );
+
+  final String tx;
+  final int at;
+
+  /// The slot the mask was added to.
+  final String slot;
+  VoteOutcome outcome;
+
+  Map<String, dynamic> toJson() => {'tx': tx, 'at': at, 'slot': slot, 'outcome': outcome.name};
+}
+
 /// What this phone remembers about its part of a poll. Never the option chosen on a server: only here, so the app can say "you voted".
 class PollMemory {
-  PollMemory({this.registrationTx, this.registeredAt, this.voteTx, this.votedAt, this.option, this.stagingUsed = 0, Map<String, String>? ciphertexts, List<VoteRecord>? votes})
-      : ciphertexts = ciphertexts ?? {},
-        votes = votes ?? [];
+  PollMemory({
+    this.registrationTx,
+    this.registeredAt,
+    this.voteTx,
+    this.votedAt,
+    this.option,
+    this.stagingUsed = 0,
+    Map<String, String>? ciphertexts,
+    List<VoteRecord>? votes,
+    List<MaskRecord>? masks,
+  })  : ciphertexts = ciphertexts ?? {},
+        votes = votes ?? [],
+        masks = masks ?? [];
 
   factory PollMemory.fromJson(Map<String, dynamic> json) => PollMemory(
         registrationTx: json['registration_tx'] as String?,
@@ -103,6 +135,7 @@ class PollMemory {
         stagingUsed: json['staging_used'] as int? ?? 0,
         ciphertexts: (json['ciphertexts'] as Map<String, dynamic>? ?? {}).cast<String, String>(),
         votes: [for (final vote in (json['votes'] as List<dynamic>? ?? const [])) VoteRecord.fromJson(vote as Map<String, dynamic>)],
+        masks: [for (final mask in (json['masks'] as List<dynamic>? ?? const [])) MaskRecord.fromJson(mask as Map<String, dynamic>)],
       );
 
   String? registrationTx;
@@ -140,6 +173,30 @@ class PollMemory {
     option = none ? null : current.option;
   }
 
+  /// Every mask sent, oldest first, each with its own outcome.
+  final List<MaskRecord> masks;
+
+  /// Masks the node accepted and no receipt has settled yet.
+  List<MaskRecord> get pendingMasks => [for (final mask in masks) if (mask.outcome == VoteOutcome.pending) mask];
+
+  /// The latest mask whose outcome is not `failed`, or none.
+  MaskRecord? get lastMask => masks.where((mask) => mask.outcome != VoteOutcome.failed).lastOrNull;
+
+  /// The transactions of every vote and mask no receipt has settled yet.
+  List<String> get pendingBallots => [for (final vote in pendingVotes) vote.tx, for (final mask in pendingMasks) mask.tx];
+
+  bool hasMask(String tx) => masks.any((mask) => mask.tx == tx);
+
+  /// Notes a mask the node accepted. The current vote is not touched.
+  void recordMask(String tx, int at, String slot) => masks.add(MaskRecord(tx, at, slot));
+
+  /// Settles one mask: only its own record changes, a failed one is rolled back and nothing else is.
+  void settleMask(String tx, VoteOutcome outcome) {
+    for (final mask in masks) {
+      if (mask.tx == tx) mask.outcome = outcome;
+    }
+  }
+
   /// Staging passes this phone has taken for the poll. Each pass is accepted once by the server under its counter, so the counter is
   /// consumed before staging: a refused or lost staging used its counter.
   int stagingUsed;
@@ -151,6 +208,7 @@ class PollMemory {
         'registration_tx': registrationTx,
         'registered_at': registeredAt,
         'vote_tx': voteTx,
+        'masks': [for (final mask in masks) mask.toJson()],
         'voted_at': votedAt,
         'option': option,
         'staging_used': stagingUsed,

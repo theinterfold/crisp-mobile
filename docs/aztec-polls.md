@@ -153,6 +153,20 @@ tested: it needs a passport.
 The phone keeps each ciphertext it staged, so a re-vote extends the slot head at once.
 The staging counter is used before staging, as in the web app.
 
+## Mask
+
+A mask is an empty (all-zero) encrypted ballot added to a registered slot. The poll screen offers two, as the web app does, while
+the poll is open: "Mask a random voter" (a uniformly random registered slot, the phone's own included) and "Mask my own ballot". `CastSession`
+runs the same path as a vote (`submitBallot` with `ballot: { kind: 'mask' }` on the web) with these differences:
+
+- the written slot is the masked one: its head is resolved from the Aztec logs (the ciphertext from the phone's memory, else from
+  the server) and the ballot is prepared with `isMaskVote`, so it adds to what the slot holds;
+- no signature of the slot's key: the digest carries the SDK's placeholder `MASK_SIGNATURE`;
+- the staging pass is the phone's own, for its own slot key, and takes the next staging counter. Votes and masks share the server's limit
+  per slot key (`staging_max_requests`);
+- the receipt is kept apart (`PollMemory.masks`): a mask never changes the phone's current vote or its choice. A mask the node drops
+  or that reverts is taken out of the phone's last mask and nothing else; one whose receipt is not known yet stays until it is.
+
 ## Request a test poll
 
 Use the poll web app's flow (`CreatePoll.tsx`): pin the metadata (`crisp-signal/poll@1`) to IPFS,
