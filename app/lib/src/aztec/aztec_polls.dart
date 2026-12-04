@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show Uint64List;
 import 'package:http/http.dart' as http;
@@ -232,12 +233,12 @@ class AztecPolls {
 
   final _confirming = <String, Future<VoteConfirmation>>{};
 
-  /// Follows one ballot the node accepted until a receipt settles it, and records the outcome per transaction in the phone's memory. One
-  /// follower per transaction, whoever asks (the session that sent it, or the poll page after a restart).
+  /// Follows one ballot (a vote or a mask) the node accepted until a receipt settles it, and records the outcome per transaction in the
+  /// phone's memory. One follower per transaction, whoever asks (the session that sent it, or the poll page after a restart).
   ///
   /// Only a receipt decides: included, or failed (the node dropped it, or it reverted). Everything else (a deadline, a node call that fails,
   /// an engine that was stopped or is starting again) leaves the ballot as it is and asks again later, sooner at first.
-  Future<VoteConfirmation> confirmVote(BigInt e3Id, String tx) {
+  Future<VoteConfirmation> confirmBallot(BigInt e3Id, String tx) {
     final running = _confirming[tx];
     if (running != null) return running;
     final follow = _follow(e3Id, tx).whenComplete(() => _confirming.remove(tx));
@@ -252,7 +253,7 @@ class AztecPolls {
         final state = result['state'];
         if (state == 'included' || state == 'failed') {
           final outcome = state == 'included' ? VoteOutcome.included : VoteOutcome.failed;
-          await memory.update(e3Id, (m) => m.settleVote(tx, outcome));
+          await memory.update(e3Id, (m) => m.hasMask(tx) ? m.settleMask(tx, outcome) : m.settleVote(tx, outcome));
           return VoteConfirmation(outcome, blockNumber: result['blockNumber'] as int?, reason: result['error'] as String?);
         }
         debugPrint('[polls] ballot $tx is not settled yet: ${result['error']}');
@@ -264,14 +265,33 @@ class AztecPolls {
     }
   }
 
-  /// Follows every ballot of the poll that no receipt has settled (after the app was closed, say).
+  /// Follows every vote and mask of the poll that no receipt has settled (after the app was closed, say).
   /// Completes when they are all settled, at once if there are none.
   Future<void> resumeConfirmations(BigInt e3Id, PollMemory remembered) =>
-      Future.wait([for (final vote in remembered.pendingVotes) confirmVote(e3Id, vote.tx)]);
+      Future.wait([for (final tx in remembered.pendingBallots) confirmBallot(e3Id, tx)]);
 
   RegistrationSession registration(Poll poll) => RegistrationSession(this, poll);
 
-  CastSession cast(Poll poll, int option) => CastSession(this, poll, option);
+  CastSession cast(Poll poll, int option) => CastSession(this, poll, option: option);
+
+  CastSession mask(Poll poll, MaskTarget target) => CastSession(this, poll, maskTarget: target);
+}
+
+/// Whose slot a mask is added to (`MaskTarget` of the web app's vote panel).
+enum MaskTarget { random, self }
+
+/// The slot a mask is added to: this phone's own, or a uniformly random registered one (this phone's included, as on the web: a mask
+/// is cover, and any registered slot may receive one). [random] is injectable for tests.
+String maskSlot(MaskTarget target, {required String? ownSlot, required List<String> members, Random? random}) {
+  switch (target) {
+    case MaskTarget.self:
+      if (ownSlot == null) throw PollBlocked('This phone holds no registered slot for this poll.');
+      return ownSlot;
+    case MaskTarget.random:
+      if (members.isEmpty) throw PollBlocked('Nobody has verified for this poll yet, so there is no slot to mask.');
+      // `nextInt` is uniform, so no registrant gets more cover than another.
+      return members[(random ?? Random.secure()).nextInt(members.length)];
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -491,14 +511,15 @@ class RegistrationSession extends ChangeNotifier {
 
 enum CastStep { check, encrypt, prove, pass, transaction, done }
 
-const castStepLabels = <CastStep, String>{
-  CastStep.check: 'Check the round',
-  CastStep.encrypt: 'Encrypt the ballot',
-  CastStep.prove: 'Prove the ballot',
-  CastStep.pass: 'Prove you are registered',
-  CastStep.transaction: 'Aztec transaction',
-  CastStep.done: 'Sent to Aztec',
-};
+/// The steps of a vote and of a mask, as the web app lists them.
+String castStepLabel(CastStep step, {required bool mask}) => switch (step) {
+      CastStep.check => 'Check the round',
+      CastStep.encrypt => mask ? 'Encrypt an empty ballot' : 'Encrypt the ballot',
+      CastStep.prove => mask ? 'Prove the mask' : 'Prove the ballot',
+      CastStep.pass => 'Prove you are registered',
+      CastStep.transaction => 'Aztec transaction',
+      CastStep.done => 'Sent to Aztec',
+    };
 
 /// What the Aztec node says about a cast transaction after it accepted it: the vote is done for the voter when it is accepted, and the
 /// inclusion in a block is confirmed in the background.
@@ -506,12 +527,26 @@ enum CastConfirmation { pending, included, failed }
 
 /// Casts one ballot as the poll web app does (`submitBallot`): encrypts it to the poll's committee key, proves it natively, has the CRISP
 /// server stage the ciphertext and attest its availability, and sends `cast` to the Aztec contract from this phone's account.
+///
+/// A vote is a signed one-hot ballot for the phone's own slot. A mask ([maskTarget]) is an unsigned all-zero ballot for any registered slot
+/// (the phone's own or another voter's): the circuit adds it to the slot's current ciphertext, so the slot's choice is unchanged, and on Aztec
+/// it looks like a vote or a re-vote. Both are staged with the phone's own slot key and spend one staging counter.
 class CastSession extends ChangeNotifier {
-  CastSession(this._polls, this.poll, this.option);
+  CastSession(this._polls, this.poll, {this.option, this.maskTarget}) : assert((option == null) != (maskTarget == null), 'a vote or a mask, not both');
 
   final AztecPolls _polls;
   final Poll poll;
-  final int option;
+
+  /// The option voted for; `null` for a mask.
+  final int? option;
+
+  /// Whose slot is masked; `null` for a vote.
+  final MaskTarget? maskTarget;
+
+  bool get isMask => maskTarget != null;
+
+  /// The slot the mask is for, once it is drawn.
+  String? maskedSlot;
 
   CastStep step = CastStep.check;
   String detail = 'Starting';
@@ -556,7 +591,7 @@ class CastSession extends ChangeNotifier {
     final begun = CastStep.values.where(startedAt.containsKey).toList();
     return [
       for (var i = 0; i < begun.length; i++)
-        '${castStepLabels[begun[i]]}: ${(((i + 1 < begun.length ? startedAt[begun[i + 1]]! : stopwatch.elapsed) - startedAt[begun[i]]!).inMilliseconds / 1000).toStringAsFixed(1)} s',
+        '${castStepLabel(begun[i], mask: isMask)}: ${(((i + 1 < begun.length ? startedAt[begun[i + 1]]! : stopwatch.elapsed) - startedAt[begun[i]]!).inMilliseconds / 1000).toStringAsFixed(1)} s',
       ...timings.entries.map((e) => '  ${e.key}: ${(e.value / 1000).toStringAsFixed(1)} s'),
     ].join('\n');
   }
@@ -606,7 +641,7 @@ class CastSession extends ChangeNotifier {
       throw PollBlocked('The poll uses BFV parameter set ${poll.paramSet}; this app has circuits for set ${AztecPollConfig.paramSet} only.');
     }
     final key = await polls.secrets.slotKey(e3Id);
-    if (key == null) throw PollBlocked('This phone does not hold the key of a slot registered for this poll, so it cannot sign a ballot.');
+    if (key == null) throw PollBlocked('This phone does not hold the key of a slot registered for this poll, so it cannot ${isMask ? 'add a mask' : 'sign a ballot'}.');
     final status = await _timed('round logs from Aztec', () => polls.roundStatus(poll));
     if (!status.opened) throw PollBlocked('The round is not open on Aztec yet.');
     final committee = status.committeeKey;
@@ -615,6 +650,9 @@ class CastSession extends ChangeNotifier {
       throw PollBlocked('The committee key on Aztec is not the one Interfold published for this poll.');
     }
     if (!status.isRegistered(key.address)) throw PollBlocked("This phone's slot is not registered for this poll yet.");
+    // The slot written: the phone's own for a vote, the masked registrant's for a mask.
+    final slot = isMask ? maskSlot(maskTarget!, ownSlot: key.address, members: status.members) : key.address;
+    maskedSlot = isMask ? slot : null;
     final wiring = await _timed('server wiring', () => polls.serverWiring());
     final memory = await polls.memory.read(e3Id);
     if (memory.stagingUsed >= wiring.stagingMaxRequests) {
@@ -632,15 +670,15 @@ class CastSession extends ChangeNotifier {
     }
 
     await _timed('engine connect', () => polls.connect(onStep: (s) => _enter(CastStep.check, s.text, since: s.since)));
-    final onChain = await _timed('round and slot on Aztec', () => polls.engine.call('roundOnChain', {'e3Id': e3Id.toString(), 'slot': key.address}, const Duration(minutes: 3)));
+    final onChain = await _timed('round and slot on Aztec', () => polls.engine.call('roundOnChain', {'e3Id': e3Id.toString(), 'slot': slot}, const Duration(minutes: 3)));
     final round = onChain['round'] as Map<String, dynamic>?;
     if (round == null) throw PollBlocked('The round is not open on Aztec yet.');
-    if (onChain['slotRegistered'] != true) throw PollBlocked("This phone's slot is not registered for this poll yet.");
+    if (onChain['slotRegistered'] != true) throw PollBlocked(isMask ? 'That slot is not registered for this poll.' : "This phone's slot is not registered for this poll yet.");
     final credits = BigInt.parse(round['credits'].toString());
 
     // The head of the slot: the end of its chain of committed inputs. A new input has to name it as its parent or the tally drops it, so
     // a head that cannot be resolved is an error, never an empty slot.
-    final headInfo = (await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': key.address})))['head'] as Map<String, dynamic>?;
+    final headInfo = (await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot})))['head'] as Map<String, dynamic>?;
     SlotHead? head;
     if (headInfo != null) {
       final wanted = (headInfo['encryptedVoteHash'] as String).toLowerCase();
@@ -648,7 +686,7 @@ class CastSession extends ChangeNotifier {
       if (local != null && (await keccak256Hex(data: fromHex(local))).toLowerCase() == wanted) {
         head = SlotHead(fromHex(local), (headInfo['index'] as num).toInt());
       } else {
-        final served = await polls.server.previousCiphertext(e3Id, key.address);
+        final served = await polls.server.previousCiphertext(e3Id, slot);
         if (served == null || served.index != headInfo['index'] || (await keccak256Hex(data: served.ciphertext)).toLowerCase() != wanted) {
           throw PollBlocked(
             "This slot's latest ballot is on Aztec, but the CRISP server cannot serve it yet: it reads Aztec once an epoch is proven, "
@@ -660,17 +698,18 @@ class CastSession extends ChangeNotifier {
     }
 
     // ------------------------------------------------------------------------------------------------------
-    _enter(CastStep.encrypt, 'Encrypting your ballot to the committee key');
+    _enter(CastStep.encrypt, isMask ? 'Encrypting an empty ballot to the committee key' : 'Encrypting your ballot to the committee key');
     final watch = Stopwatch()..start();
-    final vote = Uint64List(poll.numOptions)..[option] = BigInt.one;
+    final vote = Uint64List(poll.numOptions);
+    if (!isMask) vote[option!] = BigInt.one;
     final prepared = await prepareBallot(
       req: BallotRequest(
         preset: preset,
         census: Census.merkle,
         publicKey: publicKey,
-        slotAddress: key.address,
+        slotAddress: slot,
         vote: vote,
-        isMaskVote: false,
+        isMaskVote: isMask,
         numOptions: poll.numOptions,
         previousCiphertext: head?.ciphertext,
         previousIndex: head == null ? null : BigInt.from(head.index),
@@ -685,16 +724,17 @@ class CastSession extends ChangeNotifier {
     timings['encrypt'] = watch.elapsedMilliseconds;
 
     // ------------------------------------------------------------------------------------------------------
-    _enter(CastStep.prove, 'Signing and proving the ballot on your phone');
+    _enter(CastStep.prove, isMask ? 'Proving the mask on your phone' : 'Signing and proving the ballot on your phone');
     watch.reset();
     final digest = await ballotDigest(
       chainId: BigInt.from(polls.config.chainId),
       program: poll.program,
       e3Id: e3Id.toString(),
-      slot: key.address,
+      slot: slot,
       ctCommitment: prepared.ctCommitment,
     );
-    final signature = await signBallot(privateKey: key.privateKey, digestHex: digest);
+    // A mask carries the placeholder signature of the SDK, not a signature of the slot's key.
+    final signature = isMask ? await maskSignature() : await signBallot(privateKey: key.privateKey, digestHex: digest);
     final inputs = await attachSignature(preparedInputsJson: prepared.inputsJson, digestHex: digest, signatureHex: signature);
     await Srs.ensure();
     final proofs = await proveBase(preset: preset, census: Census.merkle, inputsJson: inputs);
@@ -726,7 +766,7 @@ class CastSession extends ChangeNotifier {
         'l1ChainId': polls.config.chainId,
         'program': poll.program,
         'e3Id': e3Id.toString(),
-        'slot': key.address,
+        'slot': slot,
         'ciphertext': '0x${toHex(prepared.encryptedVote)}',
         'ciphertextCommitment': prepared.ctCommitment,
         'parentIndexPlusOne': prepared.parentIndexPlusOne.toInt(),
@@ -756,7 +796,7 @@ class CastSession extends ChangeNotifier {
         'encryptionPublicInputs': proofs.encryption.publicInputs,
         'crispVk': proofs.ballot.vkFields,
         'crispProof': proofs.ballot.proofFields,
-        'slot': key.address,
+        'slot': slot,
         'ctCommitment': prepared.ctCommitment,
         'encryptedVoteHash': attestation['encryptedVoteHash'],
         'parentIndexPlusOne': prepared.parentIndexPlusOne.toInt(),
@@ -776,11 +816,17 @@ class CastSession extends ChangeNotifier {
     final sentTx = result['txHash'] as String;
     await polls.memory.update(e3Id, (m) {
       m.ciphertexts[(attestation['encryptedVoteHash'] as String).toLowerCase()] = toHex(prepared.encryptedVote);
-      m.recordVote(sentTx, DateTime.now().millisecondsSinceEpoch ~/ 1000, option);
+      final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      // A mask is kept apart from the votes: it never changes the phone's current vote.
+      if (isMask) {
+        m.recordMask(sentTx, at, slot);
+      } else {
+        m.recordVote(sentTx, at, option!);
+      }
     });
     startedAt.putIfAbsent(CastStep.done, () => stopwatch.elapsed);
     step = CastStep.done;
-    detail = 'The Aztec node accepted your ballot';
+    detail = isMask ? 'The Aztec node accepted your mask' : 'The Aztec node accepted your ballot';
     notifyListeners();
     unawaited(_watch(sentTx));
   }
@@ -792,11 +838,11 @@ class CastSession extends ChangeNotifier {
     super.dispose();
   }
 
-  /// Follows the ballot until a receipt settles it (see [AztecPolls.confirmVote]). A ballot that failed is already out of the phone's memory
-  /// as the current vote; the voter is told to vote again.
+  /// Follows the ballot until a receipt settles it (see [AztecPolls.confirmBallot]). One that failed is already out of the phone's memory
+  /// (as the current vote, or as the last mask); the voter is told to send it again.
   Future<void> _watch(String hash) async {
     final watch = Stopwatch()..start();
-    final result = await _polls.confirmVote(poll.e3Id, hash);
+    final result = await _polls.confirmBallot(poll.e3Id, hash);
     timings['confirm'] = watch.elapsedMilliseconds;
     await _screen.release();
     if (result.outcome == VoteOutcome.included) {
@@ -804,7 +850,9 @@ class CastSession extends ChangeNotifier {
       blockNumber = result.blockNumber;
     } else {
       confirmation = CastConfirmation.failed;
-      error = 'Aztec did not include your ballot: ${result.reason}. Your vote was not counted. Vote again.';
+      error = isMask
+          ? 'Aztec did not include your mask: ${result.reason}. Nothing else changed. Add it again.'
+          : 'Aztec did not include your ballot: ${result.reason}. Your vote was not counted. Vote again.';
     }
     debugPrint('[polls] cast tx $hash ${confirmation.name} in ${watch.elapsedMilliseconds} ms');
     if (!_disposed) notifyListeners();

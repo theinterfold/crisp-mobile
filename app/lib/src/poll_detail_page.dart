@@ -37,12 +37,14 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
 
   RegistrationSession? _registration;
   CastSession? _cast;
+  CastSession? _mask;
   int? _selected;
   final _castKey = GlobalKey();
+  final _maskKey = GlobalKey();
 
   AztecPollConfig get _config => widget.polls.config;
   int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
-  bool get _busy => (_registration?.active ?? false) || (_cast?.active ?? false);
+  bool get _busy => (_registration?.active ?? false) || (_cast?.active ?? false) || (_mask?.active ?? false);
 
   @override
   void initState() {
@@ -58,6 +60,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     _refresh?.cancel();
     _registration?.dispose();
     _cast?.dispose();
+    _mask?.dispose();
     super.dispose();
   }
 
@@ -68,7 +71,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
 
   Future<void> _load() async {
     // A running registration or ballot owns the engine; the screen reloads when it ends.
-    if (_cast?.active ?? false) return;
+    if ((_cast?.active ?? false) || (_mask?.active ?? false)) return;
     try {
       final polls = widget.polls;
       final poll = await polls.loadRound(_poll.e3Id, withScope: true);
@@ -128,13 +131,28 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     }));
   }
 
+  /// Adds a mask (an empty ballot) to a registered slot: this phone's own, or a random one.
+  void _startMask(MaskTarget target) {
+    _mask?.dispose();
+    final session = widget.polls.mask(_poll, target)..addListener(_onSession);
+    setState(() => _mask = session);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final panel = _maskKey.currentContext;
+      if (panel != null) Scrollable.ensureVisible(panel, duration: const Duration(milliseconds: 250), curve: Curves.easeOut, alignment: 0.05);
+    });
+    unawaited(session.run().then((_) {
+      if (session.error == null) HapticFeedback.mediumImpact();
+      return _load();
+    }));
+  }
+
   void _onSession() {
     if (!mounted) return;
     setState(() {});
     final registration = _registration;
     if (registration != null && registration.step == RegistrationStep.done) unawaited(_load());
     // A ballot the node did not include was taken back from the phone's memory.
-    if (_cast?.confirmation == CastConfirmation.failed) unawaited(_load());
+    if (_cast?.confirmation == CastConfirmation.failed || _mask?.confirmation == CastConfirmation.failed) unawaited(_load());
   }
 
   @override
@@ -165,6 +183,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           _aztecPanel(status),
           const SizedBox(height: 12),
           ..._votePanel(phase),
+          if (phase == PollPhase.open) ..._maskPanel(),
           if (_poll.tally != null) ...[
             const SizedBox(height: 12),
             TallyCard(tally: _poll.tally!, mine: _memory.option, labels: [for (var i = 0; i < _poll.tally!.length; i++) _poll.optionLabel(i)]),
@@ -380,6 +399,56 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     ];
   }
 
+  // -------------------------------------------------------------------------------------------------------------
+  // Masks
+  // -------------------------------------------------------------------------------------------------------------
+
+  List<Widget> _maskPanel() {
+    final session = _mask;
+    final last = _memory.lastMask;
+    final canMask = _registered && !_busy;
+    return [
+      if (session != null) ...[
+        const SizedBox(height: 12),
+        SizedBox(key: _maskKey, height: 0),
+        _castPanel(session),
+      ],
+      if (session == null || !session.active) ...[
+        const SizedBox(height: 12),
+        Panel(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Semantics(header: true, child: const Text('Optional: add a mask', style: AppText.panel)),
+            const SizedBox(height: 4),
+            const Text(
+              "A mask is an empty encrypted ballot added to a verified voter's slot. Only verified voters can add one, and each voter's "
+              "ballots and masks together are capped per poll. It never changes anyone's choice, but on Aztec it looks exactly like a vote "
+              'or a re-vote, so nobody can prove from the chain how, or whether, a voter voted. Masking a random voter gives them cover; '
+              'masking your own ballot covers your own activity.',
+              style: AppText.bodyMuted,
+            ),
+            if (last != null) ...[
+              const SizedBox(height: 12),
+              const Rule(),
+              const SizedBox(height: 6),
+              FactRow('Last mask', formatLocal(last.at)),
+              FactRow('Transaction', shortAddress(last.tx), mono: true),
+              const SizedBox(height: 8),
+              AppButton(label: 'View on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(last.tx))),
+            ],
+            const SizedBox(height: 16),
+            AppButton(label: 'Mask a random voter', icon: Icons.shuffle, kind: ButtonKind.outline, onPressed: canMask ? () => _startMask(MaskTarget.random) : null),
+            const SizedBox(height: 8),
+            AppButton(label: 'Mask my own ballot', icon: Icons.person_outline, kind: ButtonKind.outline, onPressed: canMask ? () => _startMask(MaskTarget.self) : null),
+            if (!canMask) ...[
+              const SizedBox(height: 10),
+              Text(_registered ? 'Another action is running.' : 'Only registered voters can add a mask.', style: AppText.meta, textAlign: TextAlign.center),
+            ],
+          ]),
+        ),
+      ],
+    ];
+  }
+
   Widget _votedPanel() {
     final tx = _memory.voteTx!;
     return Panel(
@@ -405,11 +474,13 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
   Widget _castPanel(CastSession s) {
     final failed = s.error != null;
     final done = s.step == CastStep.done;
+    final mask = s.isMask;
+    final noun = mask ? 'Mask' : 'Vote';
     final title = failed
-        ? 'Vote stopped'
+        ? '$noun stopped'
         : done
-            ? (s.confirmation == CastConfirmation.included ? 'Vote cast' : 'Vote sent')
-            : 'Voting on your phone';
+            ? (s.confirmation == CastConfirmation.included ? '$noun cast' : '$noun sent')
+            : (mask ? 'Adding a mask on your phone' : 'Voting on your phone');
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
@@ -420,13 +491,13 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ]),
         const SizedBox(height: 8),
         if (failed)
-          Notice(error: _castError(s.error!, s.errorDetail, s.errorReport), onRetry: () => _startCast(s.option))
+          Notice(error: _castError(s), onRetry: () => mask ? _startMask(s.maskTarget!) : _startCast(s.option!))
         else
           Text(
             done
                 ? (s.confirmation == CastConfirmation.included
-                    ? 'Your encrypted ballot is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. Nobody can see your choice.'
-                    : 'The Aztec node accepted your encrypted ballot. Waiting for the block that includes it. Nobody can see your choice.')
+                    ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}'
+                    : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for the block that includes it. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}')
                 : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. Keep the app open.',
             style: AppText.bodyMuted,
           ),
@@ -454,7 +525,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     final begin = s.startedAt[step];
     final next = index + 1 < CastStep.values.length ? s.startedAt[CastStep.values[index + 1]] : null;
     return StepRow(
-      label: castStepLabels[step]!,
+      label: castStepLabel(step, mask: s.isMask),
       state: state,
       detail: state == RowState.active && !failed && !done ? s.detail : null,
       since: s.detailSince,
@@ -463,8 +534,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     );
   }
 
-  UiError _castError(String message, String? detail, String? report) =>
-      UiError('The vote stopped', message, tone: ErrorTone.negative, detail: detail, report: report);
+  UiError _castError(CastSession s) =>
+      UiError(s.isMask ? 'The mask stopped' : 'The vote stopped', s.error!, tone: ErrorTone.negative, detail: s.errorDetail, report: s.errorReport);
 }
 
 /// A stopwatch that ticks once a second.
