@@ -8,6 +8,36 @@ and writes the JSON reports to `bench-results/<model>/`.
 
 The iPhone results below were measured with the benchmark screen that earlier app versions had.
 
+## Install a release
+
+Releases are on <https://github.com/theinterfold/crisp-mobile/releases>. Each has an Android
+APK, an unsigned iOS IPA and `SHA256SUMS`. Check the download with
+`shasum -a 256 -c SHA256SUMS`.
+
+### Android and GrapheneOS (arm64, Android 11 or later)
+
+1. Download `crisp-<version>-android-arm64.apk`. GrapheneOS uses the same file. The app does not
+   use Google Play services.
+2. Allow your browser or file manager to install unknown apps (on GrapheneOS: **Settings > Apps >
+   Special app access > Install unknown apps**).
+3. Open the APK and install it. Install the ZKPassport app too: registration needs it.
+4. Optional: check the signing certificate. The release notes list its SHA-256. With the Android
+   SDK: `apksigner verify --print-certs crisp-<version>-android-arm64.apk`.
+
+Obtainium can track the GitHub releases: add `https://github.com/theinterfold/crisp-mobile`.
+Updates install over the old app only because every release uses the same signing key.
+
+### iPhone
+
+The IPA is not signed. Sideload it with AltStore, SideStore or Sideloadly: they sign it with your
+Apple ID. With a free Apple ID the app stops working after 7 days; sign it again.
+
+### Sign releases (maintainers)
+
+Release builds read `app/android/key.properties` (git ignores it) with `storeFile`,
+`storePassword`, `keyAlias` and `keyPassword`. Without it, the build uses the debug key. The
+release key is at `~/.config/crisp-mobile/release.jks`. Never commit it or its password.
+
 ## Mac setup (one time)
 
 ```sh
