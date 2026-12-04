@@ -163,31 +163,30 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     return Scaffold(
       body: PageFrame(
         onRefresh: _load,
+        barLeading: TextButton.icon(
+          onPressed: _busy ? null : () => Navigator.of(context).maybePop(),
+          icon: const Icon(Icons.arrow_back, size: 18),
+          label: const Text('All polls'),
+        ),
         children: [
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: _busy ? null : () => Navigator.of(context).maybePop(),
-              icon: const Icon(Icons.arrow_back, size: 18),
-              label: const Text('Polls'),
-            ),
-          ),
           if (_error != null) ...[
             Notice(error: _loadError(_error!), onRetry: _load),
             const SizedBox(height: 12),
           ],
-          _header(phase, title, detail),
-          const SizedBox(height: 12),
+          ..._header(phase, title, detail),
+          const SizedBox(height: 16),
           _registrationPanel(phase),
-          const SizedBox(height: 12),
-          _aztecPanel(status),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           ..._votePanel(phase),
           if (phase == PollPhase.open) ..._maskPanel(),
           if (_poll.tally != null) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             TallyCard(tally: _poll.tally!, mine: _memory.option, labels: [for (var i = 0; i < _poll.tally!.length; i++) _poll.optionLabel(i)]),
           ],
+          const SizedBox(height: 16),
+          _rulesPanel(),
+          const SizedBox(height: 16),
+          _aztecPanel(status),
         ],
       ),
     );
@@ -198,41 +197,56 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     return UiError('Could not load the poll', described.message, tone: described.tone, detail: described.detail);
   }
 
-  Widget _header(PollPhase phase, String title, String detail) {
+  /// The head of the page, as on the web: badge and number, the serif title, the phase in a line, then the description in its own card.
+  List<Widget> _header(PollPhase phase, String title, String detail) {
     final meta = _poll.metadata;
-    return Panel(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-          Expanded(child: Meta(meta?.organisation ?? 'Round ${_poll.shortId}')),
-          const SizedBox(width: 8),
+    return [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Wrap(spacing: 10, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
           PollPill(phase),
+          Text(pollEyebrow(_poll), style: AppText.eyebrow.copyWith(fontSize: 11)),
         ]),
-        const SizedBox(height: 10),
-        Semantics(header: true, child: Text(_poll.title, style: AppText.headline)),
-        if (meta != null && meta.description.isNotEmpty) ...[
-          const SizedBox(height: 6),
-          Text(meta.description, style: AppText.bodyMuted),
-        ],
-        const SizedBox(height: 12),
-        Text(title, style: AppText.section),
-        const SizedBox(height: 2),
-        Text(detail, style: AppText.bodyMuted),
-        const SizedBox(height: 12),
-        const Rule(),
-        const SizedBox(height: 6),
-        RulesRows(_poll.rules),
-        FactRow('Voting opens', formatLocal(_poll.opensAt)),
-        FactRow('Voting closes', formatLocal(_poll.closesAt)),
-      ]),
-    );
+      ),
+      const SizedBox(height: 10),
+      MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: Semantics(header: true, child: Text(_poll.title, style: AppText.title))),
+      const SizedBox(height: 10),
+      Text(title, style: AppText.section),
+      const SizedBox(height: 2),
+      Text(detail, style: AppText.bodyMuted),
+      if (meta != null && meta.description.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        Panel(child: Text(meta.description, style: AppText.body.copyWith(fontSize: 15, height: 1.5))),
+      ],
+    ];
   }
+
+  /// Who can vote and when: the rule chips, a warning for test documents, and the window.
+  Widget _rulesPanel() => Panel(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const CardTitle('Who can vote'),
+          RuleChips(_poll.rules),
+          const SizedBox(height: 12),
+          const Text('Voters register with ZKPassport on Aztec and cast their ballots from this phone.', style: AppText.bodyMuted),
+          if (_poll.rules.allowMockDocuments) ...[
+            const SizedBox(height: 12),
+            const Notice(error: UiError('Test documents', 'This poll accepts ZKPassport mock IDs, which anyone can create. Use it for testing only.', tone: ErrorTone.warning)),
+          ],
+          const SizedBox(height: 12),
+          const Rule(),
+          const SizedBox(height: 6),
+          RulesRows(_poll.rules),
+          FactRow('Voting opens', formatLocal(_poll.opensAt)),
+          FactRow('Voting closes', formatLocal(_poll.closesAt)),
+          FactRow('Options', '${_poll.numOptions}', mono: true),
+        ]),
+      );
 
   Widget _aztecPanel(AztecRoundStatus? status) {
     final tx = status?.txs.keyPublished;
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Semantics(header: true, child: const Text('On Aztec', style: AppText.section)),
-        const SizedBox(height: 6),
+        const CardTitle('On Aztec'),
         if (status == null)
           const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Skeleton(width: 160))
         else ...[
@@ -260,11 +274,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     final canRegister = (_status?.opened ?? false) && open && !_busy;
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(child: Semantics(header: true, child: const Text('Your registration', style: AppText.section))),
-          if (registered) const Icon(Icons.check_circle, size: 20, color: AppColors.green),
-        ]),
-        const SizedBox(height: 6),
+        CardTitle('Your registration', trailing: registered ? const Icon(Icons.check_circle, size: 22, color: AppColors.green) : null),
         if (session != null && (session.active || session.step == RegistrationStep.failed)) ..._registrationProgress(session)
         else if (registered) ..._registeredBody()
         else ...[
@@ -321,8 +331,9 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       if (failed) Notice(error: _registrationError(s.error ?? 'Registration stopped.', s.errorDetail, s.errorReport)),
       const SizedBox(height: 8),
       if (!failed)
-        for (final (step, label) in steps)
+        for (final (i, (step, label)) in steps.indexed)
           StepRow(
+            number: i + 1,
             label: label,
             state: rowState(step),
             detail: s.step == step && step == RegistrationStep.waitingForPassport ? (s.bridgeConnected ? 'Connected to the ZKPassport bridge' : 'Connecting to the ZKPassport bridge') : null,
@@ -334,9 +345,9 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         const SizedBox(height: 8),
       ],
       if (!failed && s.url != null && s.step.index < RegistrationStep.registering.index)
-        AppButton(label: 'Copy request link', icon: Icons.content_copy_outlined, kind: ButtonKind.outline, onPressed: () => copyText(context, s.url!, 'Copied the request link')),
+        AppButton(label: 'Copy request link', icon: Icons.content_copy_outlined, kind: ButtonKind.ghost, compact: true, onPressed: () => copyText(context, s.url!, 'Copied the request link')),
       if (failed || s.step == RegistrationStep.registering)
-        AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.outline, onPressed: () => copyText(context, '${s.stopwatch.elapsed.inSeconds} s\n${s.perfText}', 'Copied the timings')),
+        AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.ghost, compact: true, onPressed: () => copyText(context, '${s.stopwatch.elapsed.inSeconds} s\n${s.perfText}', 'Copied the timings')),
       if (failed) AppButton(label: 'Try again', icon: Icons.refresh, onPressed: _startRegistration),
       if (failed || s.step.index < RegistrationStep.registering.index) ...[
         const SizedBox(height: 8),
@@ -363,39 +374,40 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       if (session != null) ...[
         SizedBox(key: _castKey, height: 0),
         _castPanel(session),
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
       ] else if (voted) ...[
         _votedPanel(),
-        const SizedBox(height: 12),
-      ],
-      if (phase == PollPhase.open && (session == null || !session.active)) ...[
-        const SizedBox(height: 12),
-        Semantics(header: true, child: Text(voted ? 'Change your vote' : 'Cast your vote', style: AppText.panel)),
-        const SizedBox(height: 4),
-        Text(
-          !_registered
-              ? 'Register with your passport first. Then you can vote here.'
-              : (voted ? 'Your last ballot counts. Pick an option to replace it.' : 'Pick one option. You can change it while voting is open.'),
-          style: AppText.bodyMuted,
-        ),
-        const SizedBox(height: 12),
-        OptionList(count: _poll.numOptions, labels: labels, selected: _selected, enabled: canVote, onSelected: (i) => setState(() => _selected = i)),
         const SizedBox(height: 16),
-        AppButton(
-          label: 'Cast private vote',
-          icon: Icons.lock_outline,
-          kind: ButtonKind.green,
-          onPressed: canVote && _selected != null ? () => _startCast(_selected!) : null,
-        ),
-        const SizedBox(height: 10),
-        Text(
-          canVote
-              ? (_selected == null ? 'Choose an option to continue.' : 'Your phone encrypts and proves your vote, then sends it to Aztec. Your choice stays secret.')
-              : (_registered ? 'Voting is not available right now.' : 'Only registered voters can vote.'),
-          style: AppText.meta,
-          textAlign: TextAlign.center,
-        ),
       ],
+      if (phase == PollPhase.open && (session == null || !session.active))
+        Panel(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            CardTitle(voted ? 'Change your vote' : 'Cast your vote'),
+            Text(
+              !_registered
+                  ? 'Register with your passport first. Then you can vote here.'
+                  : (voted ? 'Your last ballot counts. Pick an option to replace it.' : 'Pick one option. You can change it while voting is open.'),
+              style: AppText.bodyMuted,
+            ),
+            const SizedBox(height: 12),
+            OptionList(count: _poll.numOptions, labels: labels, selected: _selected, enabled: canVote, onSelected: (i) => setState(() => _selected = i)),
+            const SizedBox(height: 16),
+            AppButton(
+              label: 'Cast private vote',
+              icon: Icons.lock_outline,
+              kind: ButtonKind.green,
+              onPressed: canVote && _selected != null ? () => _startCast(_selected!) : null,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              canVote
+                  ? (_selected == null ? 'Choose an option to continue.' : 'Your phone encrypts and proves your vote, then sends it to Aztec. Your choice stays secret.')
+                  : (_registered ? 'Voting is not available right now.' : 'Only registered voters can vote.'),
+              style: AppText.meta,
+              textAlign: TextAlign.center,
+            ),
+          ]),
+        ),
     ];
   }
 
@@ -409,16 +421,15 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     final canMask = _registered && !_busy;
     return [
       if (session != null) ...[
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         SizedBox(key: _maskKey, height: 0),
         _castPanel(session),
       ],
       if (session == null || !session.active) ...[
-        const SizedBox(height: 12),
+        const SizedBox(height: 16),
         Panel(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Semantics(header: true, child: const Text('Optional: add a mask', style: AppText.panel)),
-            const SizedBox(height: 4),
+            const CardTitle('Optional: add a mask'),
             const Text(
               "A mask is an empty encrypted ballot added to a verified voter's slot. Only verified voters can add one, and each voter's "
               "ballots and masks together are capped per poll. It never changes anyone's choice, but on Aztec it looks exactly like a vote "
@@ -456,7 +467,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         Row(children: [
           const Icon(Icons.check_circle, size: 24, color: AppColors.green),
           const SizedBox(width: 12),
-          Expanded(child: Semantics(header: true, child: const Text('Vote cast', style: AppText.panel))),
+          Expanded(child: Semantics(header: true, child: const Text('Vote cast', style: AppText.card))),
         ]),
         const SizedBox(height: 8),
         const Text('Your encrypted ballot is on Aztec. Nobody can see your choice.', style: AppText.bodyMuted),
@@ -486,7 +497,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         Row(children: [
           Icon(failed ? Icons.error_outline : (done ? Icons.check_circle : Icons.lock_outline), size: 24, color: failed ? AppColors.negative : (done ? AppColors.green : AppColors.ink)),
           const SizedBox(width: 12),
-          Expanded(child: Semantics(header: true, liveRegion: true, child: Text(title, style: AppText.panel))),
+          Expanded(child: Semantics(header: true, liveRegion: true, child: Text(title, style: AppText.card))),
           if (s.stopwatch.isRunning) _Clock(s.stopwatch),
         ]),
         const SizedBox(height: 8),
@@ -511,7 +522,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ],
         if (done || failed) ...[
           const SizedBox(height: 8),
-          AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.outline, onPressed: () => copyText(context, '${s.stepsText}\n${s.perfText}', 'Copied the timings')),
+          AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.ghost, compact: true, onPressed: () => copyText(context, '${s.stepsText}\n${s.perfText}', 'Copied the timings')),
         ],
       ]),
     );
@@ -525,6 +536,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     final begin = s.startedAt[step];
     final next = index + 1 < CastStep.values.length ? s.startedAt[CastStep.values[index + 1]] : null;
     return StepRow(
+      number: index + 1,
       label: castStepLabel(step, mask: s.isMask),
       state: state,
       detail: state == RowState.active && !failed && !done ? s.detail : null,

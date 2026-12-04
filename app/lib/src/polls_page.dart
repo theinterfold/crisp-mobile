@@ -95,23 +95,22 @@ class _PollsPageState extends State<PollsPage> {
 
   int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
-  Widget _item(Poll poll, {bool current = false}) => PollListItem(
+  Widget _item(Poll poll) => PollListItem(
         poll: poll,
         now: _now,
-        current: current,
         onTap: () async {
           await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PollDetailPage(polls: widget.polls, poll: poll)));
           unawaited(_load());
         },
       );
 
-  List<Widget> _group(String title, List<Poll> polls, {bool current = false}) => [
-        const SizedBox(height: 8),
-        Semantics(header: true, child: Text(title, style: AppText.section)),
-        const SizedBox(height: 8),
+  List<Widget> _group(String title, List<Poll> polls) => [
+        const SizedBox(height: 12),
+        Semantics(header: true, child: Text(title.toUpperCase(), style: AppText.eyebrow)),
+        const SizedBox(height: 10),
         for (var i = 0; i < polls.length; i++) ...[
           if (i > 0) const SizedBox(height: 12),
-          _item(polls[i], current: current),
+          _item(polls[i]),
         ],
       ];
 
@@ -126,7 +125,11 @@ class _PollsPageState extends State<PollsPage> {
     return PageFrame(
       onRefresh: _load,
       children: [
-        const PageTitle('Vote', subtitle: 'Private polls on Aztec'),
+        const PageTitle(
+          'Polls',
+          eyebrow: 'CRISP Signal',
+          subtitle: 'Secret-ballot signalling for verified people. Each eligible passport or national ID casts one encrypted vote; only the final tally is ever decrypted.',
+        ),
         if (_error != null) ...[
           Notice(error: _errorFor(_error!), onRetry: _load),
           const SizedBox(height: 12),
@@ -134,15 +137,17 @@ class _PollsPageState extends State<PollsPage> {
         if (ids == null && _error == null) const _ListSkeleton(),
         if (ids != null && !loaded && _polls.isEmpty && _error == null) const _ListSkeleton(),
         if (ids != null && (loaded || _polls.isNotEmpty)) ...[
-          if (open.isNotEmpty) ..._group('Open now', open, current: true),
+          if (open.isNotEmpty) ..._group('Open now', open),
           if (open.isEmpty)
             Panel(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Text('No open poll right now', style: AppText.headline),
-                const SizedBox(height: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+              child: Column(children: [
+                Semantics(header: true, child: const Text('No open poll right now', style: AppText.headline, textAlign: TextAlign.center)),
+                const SizedBox(height: 8),
                 Text(
                   upcoming.isEmpty ? 'There is no poll to vote in at the moment. Pull down to refresh.' : 'The next poll opens ${formatLocal(upcoming.first.opensAt)}.',
                   style: AppText.bodyMuted,
+                  textAlign: TextAlign.center,
                 ),
               ]),
             ),
@@ -155,7 +160,7 @@ class _PollsPageState extends State<PollsPage> {
             ],
           ],
         ],
-        const SizedBox(height: 16),
+        const SizedBox(height: 24),
         const Meta('A poll takes your vote on Aztec. Register once with a passport; the poll never learns who you are.'),
       ],
     );
