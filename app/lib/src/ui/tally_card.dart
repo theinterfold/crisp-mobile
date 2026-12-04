@@ -22,10 +22,7 @@ class TallyCard extends StatelessWidget {
     final top = tally.fold<BigInt>(BigInt.zero, (a, b) => a > b ? a : b);
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Semantics(header: true, child: Text('Result', style: AppText.panel)),
-        const SizedBox(height: 4),
-        Text('${total.toString()} ${total == BigInt.one ? 'vote' : 'votes'} counted', style: AppText.bodyMuted),
-        const SizedBox(height: 12),
+        CardTitle('Result', note: '$total ${total == BigInt.one ? 'vote' : 'votes'} counted'),
         for (var i = 0; i < tally.length; i++)
           _Bar(
             label: labels != null && i < labels!.length ? labels![i] : optionLabel(i, tally.length),
@@ -67,11 +64,11 @@ class _Bar extends StatelessWidget {
           ]),
           const SizedBox(height: 6),
           ClipRRect(
-            borderRadius: BorderRadius.circular(3),
+            borderRadius: BorderRadius.circular(999),
             child: SizedBox(
               height: 8,
               child: Stack(children: [
-                const Positioned.fill(child: ColoredBox(color: AppColors.chrome)),
+                const Positioned.fill(child: ColoredBox(color: AppColors.surfaceMuted)),
                 Positioned.fill(
                   child: FractionallySizedBox(
                     alignment: Alignment.centerLeft,

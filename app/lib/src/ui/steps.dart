@@ -10,10 +10,13 @@ import 'widgets.dart';
 enum RowState { done, active, pending }
 
 class StepRow extends StatelessWidget {
-  const StepRow({super.key, required this.label, required this.state, this.detail, this.since, this.took, this.failed = false});
+  const StepRow({super.key, required this.label, required this.state, this.number, this.detail, this.since, this.took, this.failed = false});
 
   final String label;
   final RowState state;
+
+  /// The 1-based position of the step, shown in its circle while it waits.
+  final int? number;
   final String? detail;
 
   /// When the work named by [detail] began: the detail then shows how long it has been running.
@@ -25,10 +28,10 @@ class StepRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final active = state == RowState.active;
     final Widget marker = switch (state) {
-      RowState.done => const Icon(Icons.check_circle, size: 20, color: AppColors.green),
-      RowState.active when failed => const Icon(Icons.cancel, size: 20, color: AppColors.negative),
-      RowState.active => const _ActiveDot(),
-      RowState.pending => const Icon(Icons.circle_outlined, size: 20, color: AppColors.stroke),
+      RowState.done => const _Marker(fill: AppColors.green, border: AppColors.green, child: Icon(Icons.check, size: 14, color: AppColors.paper)),
+      RowState.active when failed => const _Marker(border: AppColors.negative, child: Icon(Icons.close, size: 14, color: AppColors.negative)),
+      RowState.active => const Spinner(size: 24),
+      RowState.pending => _Marker(border: AppColors.stroke, child: Text('${number ?? ''}', style: AppText.monoMeta.copyWith(fontSize: 11, height: 1))),
     };
     final status = switch (state) { RowState.done => 'done', RowState.active => 'in progress', RowState.pending => 'waiting' };
     return Semantics(
@@ -37,7 +40,7 @@ class StepRow extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 7),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SizedBox(width: 24, height: 24, child: Center(child: marker)),
+          SizedBox(width: 28, height: 24, child: Align(alignment: Alignment.centerLeft, child: marker)),
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -58,12 +61,22 @@ class StepRow extends StatelessWidget {
   }
 }
 
-/// The marker of the step in progress.
-class _ActiveDot extends StatelessWidget {
-  const _ActiveDot();
+/// The 24 pt circle of a step: filled when done, outlined otherwise.
+class _Marker extends StatelessWidget {
+  const _Marker({required this.border, required this.child, this.fill});
+
+  final Color border;
+  final Color? fill;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) => const Spinner(size: 20);
+  Widget build(BuildContext context) => Container(
+        width: 24,
+        height: 24,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: fill ?? AppColors.paper, shape: BoxShape.circle, border: Border.all(color: border)),
+        child: child,
+      );
 }
 
 /// `text · 12 s`, the seconds counting up from [since].

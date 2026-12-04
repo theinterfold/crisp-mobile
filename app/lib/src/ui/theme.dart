@@ -7,14 +7,24 @@ abstract final class AppColors {
   static const ground = Color(0xFFF1F1F1);
   static const chrome = Color(0xFFE7E8E8);
   static const stroke = Color(0xFFD9DADA);
+  static const strokeHover = Color(0xFFB3B5B5);
+  static const surfaceMuted = Color(0xFFF4F5F4);
+  static const logo = Color(0xFF35393E);
   static const muted = Color(0xFF596364);
   static const muted2 = Color(0xFF737D7E);
   static const green = Color(0xFF3A5E3C);
   static const greenSoft = Color(0xFFE6ECE6);
+  static const greenBorder = Color(0xFFC7D4C7);
   static const negative = Color(0xFFA84932);
   static const negativeSoft = Color(0xFFF6E9E5);
+  static const negativeBorder = Color(0xFFE3C4BB);
   static const warning = Color(0xFF8A6A40);
   static const warningSoft = Color(0xFFF5EFE5);
+  static const warningBorder = Color(0xFFE7D8C1);
+  static const warningInk = Color(0xFF6B5130);
+  static const info = Color(0xFF355A8A);
+  static const infoSoft = Color(0xFFE8EEF5);
+  static const infoBorder = Color(0xFFC9D6E6);
 }
 
 abstract final class AppRadius {
@@ -30,11 +40,19 @@ abstract final class AppText {
   static const body = TextStyle(fontFamily: _inter, fontSize: 14, height: 1.45, fontWeight: FontWeight.w400, color: AppColors.ink);
   static const bodyMuted = TextStyle(fontFamily: _inter, fontSize: 14, height: 1.45, fontWeight: FontWeight.w400, color: AppColors.muted);
   static const section = TextStyle(fontFamily: _inter, fontSize: 16, height: 1.35, fontWeight: FontWeight.w600, color: AppColors.ink);
-  static const panel = TextStyle(fontFamily: _inter, fontSize: 20, height: 1.3, fontWeight: FontWeight.w600, color: AppColors.ink);
-  static const meta = TextStyle(fontFamily: _inter, fontSize: 12, height: 1.35, fontWeight: FontWeight.w500, color: AppColors.muted);
-  static const button = TextStyle(fontFamily: _inter, fontSize: 16, height: 1.2, fontWeight: FontWeight.w600);
+  static const meta = TextStyle(fontFamily: _inter, fontSize: 13, height: 1.35, fontWeight: FontWeight.w500, color: AppColors.muted);
+  static const button = TextStyle(fontFamily: _inter, fontSize: 15, height: 1.2, fontWeight: FontWeight.w600);
 
-  static const title = TextStyle(fontFamily: 'SourceSerif4', fontSize: 30, height: 1.15, fontWeight: FontWeight.w600, color: AppColors.ink);
+  /// Card and section titles: the web's `h2`/`h3`, in the serif.
+  static const card = TextStyle(fontFamily: 'SourceSerif4', fontSize: 20, height: 1.25, fontWeight: FontWeight.w600, color: AppColors.ink);
+
+  /// The mono caps above a title: the web's `.eyebrow`.
+  static const eyebrow = TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12, height: 1.35, letterSpacing: 0.9, fontWeight: FontWeight.w400, color: AppColors.muted);
+
+  /// The text of a badge: mono caps.
+  static const badge = TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, height: 1.2, letterSpacing: 0.66, fontWeight: FontWeight.w500);
+
+  static const title = TextStyle(fontFamily: 'SourceSerif4', fontSize: 32, height: 1.15, fontWeight: FontWeight.w600, color: AppColors.ink);
   static const headline = TextStyle(fontFamily: 'SourceSerif4', fontSize: 24, height: 1.2, fontWeight: FontWeight.w600, color: AppColors.ink);
 
   static const mono = TextStyle(fontFamily: 'JetBrainsMono', fontSize: 13, height: 1.4, fontWeight: FontWeight.w400, color: AppColors.ink);
@@ -44,7 +62,7 @@ abstract final class AppText {
     displaySmall: title,
     headlineMedium: title,
     headlineSmall: headline,
-    titleLarge: panel,
+    titleLarge: card,
     titleMedium: section,
     titleSmall: section,
     bodyLarge: TextStyle(fontFamily: _inter, fontSize: 16, height: 1.45, fontWeight: FontWeight.w400, color: AppColors.ink),

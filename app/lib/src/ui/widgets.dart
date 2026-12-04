@@ -5,9 +5,15 @@ import 'package:url_launcher/url_launcher.dart';
 import 'errors.dart';
 import 'theme.dart';
 
-/// A white surface with a 1 px stroke: the one container of the app.
+/// A white surface with a 1 px stroke: the web's `.card`, the one container of the app.
 class Panel extends StatelessWidget {
-  const Panel({super.key, required this.child, this.padding = const EdgeInsets.all(16), this.color = AppColors.paper, this.border = AppColors.stroke});
+  const Panel({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(20),
+    this.color = AppColors.paper,
+    this.border = AppColors.stroke,
+  });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -16,69 +22,170 @@ class Panel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
-        decoration: BoxDecoration(color: color, borderRadius: AppRadius.border, border: Border.all(color: border)),
-        child: Padding(padding: padding, child: SizedBox(width: double.infinity, child: child)),
-      );
+    decoration: BoxDecoration(
+      color: color,
+      borderRadius: AppRadius.border,
+      border: Border.all(color: border),
+    ),
+    child: Padding(
+      padding: padding,
+      child: SizedBox(width: double.infinity, child: child),
+    ),
+  );
 }
 
-/// A scrolling page that keeps its content to a readable width on tablets and big phones, and
-/// supports pull to refresh when [onRefresh] is given.
+/// The top bar of every page, as on the web: the CRISP wordmark and a SIGNAL tag on the chrome colour, with a rule under it. It reaches up
+/// behind the status bar. A page that is not the home shows a back button in [leading].
+class BrandBar extends StatelessWidget {
+  const BrandBar({super.key, this.leading});
+
+  final Widget? leading;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: const BoxDecoration(
+      color: AppColors.chrome,
+      border: Border(bottom: BorderSide(color: AppColors.stroke)),
+    ),
+    child: SafeArea(
+      bottom: false,
+      child: SizedBox(
+        height: 56,
+        // A fixed-height bar: its text scales a little, so it never outgrows the bar.
+        child: MediaQuery.withClampedTextScaling(
+          maxScaleFactor: 1.15,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                Semantics(
+                  label: 'CRISP Signal',
+                  excludeSemantics: true,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Image.asset('assets/brand/crisp-logo.png', width: 77, height: 20, filterQuality: FilterQuality.high),
+                      const SizedBox(width: 10),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          border: Border.all(color: AppColors.strokeHover),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          child: Text(
+                            'SIGNAL',
+                            style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 10, height: 1.2, letterSpacing: 1, color: AppColors.muted),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Spacer(),
+                ?leading,
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// A scrolling page under the [BrandBar] that keeps its content to a readable width on tablets and big phones, and supports pull to
+/// refresh when [onRefresh] is given.
 class PageFrame extends StatelessWidget {
-  const PageFrame({super.key, required this.children, this.onRefresh});
+  const PageFrame({super.key, required this.children, this.onRefresh, this.barLeading});
 
   final List<Widget> children;
   final Future<void> Function()? onRefresh;
+  final Widget? barLeading;
 
   @override
   Widget build(BuildContext context) {
-    final list = LayoutBuilder(builder: (context, constraints) {
-      const maxWidth = 560.0;
-      final side = constraints.maxWidth > maxWidth + 32 ? (constraints.maxWidth - maxWidth) / 2 : 16.0;
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        padding: EdgeInsets.fromLTRB(side, 8, side, 24),
-        children: children,
-      );
-    });
-    return SafeArea(
-      bottom: false,
-      child: onRefresh == null
-          ? list
-          : RefreshIndicator(color: AppColors.ink, backgroundColor: AppColors.paper, onRefresh: onRefresh!, child: list),
+    final list = LayoutBuilder(
+      builder: (context, constraints) {
+        const maxWidth = 560.0;
+        final side = constraints.maxWidth > maxWidth + 32 ? (constraints.maxWidth - maxWidth) / 2 : 16.0;
+        return ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: EdgeInsets.fromLTRB(side, 20, side, 24 + MediaQuery.paddingOf(context).bottom),
+          children: children,
+        );
+      },
+    );
+    return Column(
+      children: [
+        BrandBar(leading: barLeading),
+        Expanded(
+          child: onRefresh == null
+              ? list
+              : RefreshIndicator(color: AppColors.ink, backgroundColor: AppColors.paper, onRefresh: onRefresh!, child: list),
+        ),
+      ],
     );
   }
 }
 
-/// The big serif title of a page, with an optional trailing action.
+/// The head of a page: mono caps eyebrow, the big serif title, a muted description, with an optional trailing action.
 class PageTitle extends StatelessWidget {
-  const PageTitle(this.title, {super.key, this.trailing, this.subtitle});
+  const PageTitle(this.title, {super.key, this.trailing, this.subtitle, this.eyebrow});
 
   final String title;
   final String? subtitle;
+  final String? eyebrow;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 8, bottom: 16),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    padding: const EdgeInsets.only(bottom: 20),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (eyebrow case final text?)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(text.toUpperCase(), style: AppText.eyebrow),
+                ),
               // The big serif title scales less than body text, so a long word never breaks.
-              MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: Semantics(header: true, child: Text(title, style: AppText.title))),
-              if (subtitle case final text?) Padding(padding: const EdgeInsets.only(top: 2), child: Text(text, style: AppText.bodyMuted)),
-            ]),
+              MediaQuery.withClampedTextScaling(
+                maxScaleFactor: 1.3,
+                child: Semantics(header: true, child: Text(title, style: AppText.title)),
+              ),
+              if (subtitle case final text?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(text, style: AppText.bodyMuted),
+                ),
+            ],
           ),
-          ?trailing,
-        ]),
-      );
+        ),
+        ?trailing,
+      ],
+    ),
+  );
 }
 
-enum ButtonKind { ink, green, outline }
+enum ButtonKind { ink, green, outline, ghost }
 
-/// A full-width button, at least 48 pt high. Black for generic actions, green for casting a vote.
+/// A button, at least 48 pt high (44 when [compact]). Black for generic actions, green for casting a vote, white with a stroke for secondary
+/// ones, bare text for the least important.
 class AppButton extends StatelessWidget {
-  const AppButton({super.key, required this.label, required this.onPressed, this.kind = ButtonKind.ink, this.icon, this.expand = true});
+  const AppButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.kind = ButtonKind.ink,
+    this.icon,
+    this.expand = true,
+    this.compact = false,
+  });
 
   final String label;
   final VoidCallback? onPressed;
@@ -86,20 +193,45 @@ class AppButton extends StatelessWidget {
   final IconData? icon;
   final bool expand;
 
+  /// Smaller (44 pt) for an action under a message.
+  final bool compact;
+
   @override
   Widget build(BuildContext context) {
-    final child = Row(mainAxisSize: MainAxisSize.min, children: [
-      if (icon != null) ...[Icon(icon, size: 18), const SizedBox(width: 8)],
-      Flexible(child: Text(label, textAlign: TextAlign.center)),
-    ]);
+    final child = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (icon != null) ...[Icon(icon, size: 18), const SizedBox(width: 8)],
+        Flexible(child: Text(label, textAlign: TextAlign.center)),
+      ],
+    );
+    final size = Size(44, compact ? 44 : 48);
+    final text = compact ? AppText.button.copyWith(fontSize: 14) : AppText.button;
     final button = switch (kind) {
-      ButtonKind.outline => OutlinedButton(onPressed: onPressed, child: child),
-      ButtonKind.green => FilledButton(
-          onPressed: onPressed,
-          style: FilledButton.styleFrom(backgroundColor: AppColors.green, minimumSize: const Size(44, 52)),
-          child: child,
+      ButtonKind.outline => OutlinedButton(
+        onPressed: onPressed,
+        style: OutlinedButton.styleFrom(minimumSize: size, textStyle: text),
+        child: child,
+      ),
+      ButtonKind.ghost => TextButton(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(
+          minimumSize: size,
+          foregroundColor: AppColors.muted,
+          textStyle: text.copyWith(fontWeight: FontWeight.w500),
         ),
-      ButtonKind.ink => FilledButton(onPressed: onPressed, child: child),
+        child: child,
+      ),
+      ButtonKind.green => FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(backgroundColor: AppColors.green, minimumSize: Size(44, compact ? 44 : 52), textStyle: text),
+        child: child,
+      ),
+      ButtonKind.ink => FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(minimumSize: size, textStyle: text),
+        child: child,
+      ),
     };
     return expand ? SizedBox(width: double.infinity, child: button) : button;
   }
@@ -136,10 +268,10 @@ class CopyButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => IconButton(
-        tooltip: 'Copy $what',
-        onPressed: () => copyText(context, text, 'Copied the $what'),
-        icon: const Icon(Icons.content_copy_outlined, size: 18),
-      );
+    tooltip: 'Copy $what',
+    onPressed: () => copyText(context, text, 'Copied the $what'),
+    icon: const Icon(Icons.content_copy_outlined, size: 18),
+  );
 }
 
 /// Small text for a label above a value.
@@ -149,6 +281,34 @@ class Meta extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Text(text, style: AppText.meta);
+}
+
+/// The title of a card: the serif, with an optional mono caps note on the right (the web's `.card-title`).
+class CardTitle extends StatelessWidget {
+  const CardTitle(this.title, {super.key, this.note, this.trailing});
+
+  final String title;
+  final String? note;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Semantics(header: true, child: Text(title, style: AppText.card)),
+        ),
+        if (note != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 8),
+            child: Text(note!.toUpperCase(), style: AppText.eyebrow.copyWith(fontSize: 11)),
+          ),
+        if (trailing != null) Padding(padding: const EdgeInsets.only(left: 8), child: trailing),
+      ],
+    ),
+  );
 }
 
 /// A label with its value, on one line while there is room.
@@ -173,18 +333,36 @@ class FactRow extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: stacked
-            ? SizedBox(width: double.infinity, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(label, style: AppText.bodyMuted), Text(value, style: style)]))
-            : Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(flex: 4, child: Text(label, style: AppText.bodyMuted)),
-          const SizedBox(width: 12),
-          Expanded(
-            flex: 6,
-            child: Row(mainAxisAlignment: MainAxisAlignment.end, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              if (leading != null) Padding(padding: const EdgeInsets.only(right: 6, top: 2), child: leading),
-              Flexible(child: Text(value, style: style, textAlign: TextAlign.end)),
-            ]),
-          ),
-        ]),
+            ? SizedBox(
+                width: double.infinity,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(label, style: AppText.bodyMuted),
+                    Text(value, style: style),
+                  ],
+                ),
+              )
+            : Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: 4, child: Text(label, style: AppText.bodyMuted)),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 6,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (leading != null) Padding(padding: const EdgeInsets.only(right: 6, top: 2), child: leading),
+                        Flexible(
+                          child: Text(value, style: style, textAlign: TextAlign.end),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }
@@ -198,35 +376,71 @@ class Rule extends StatelessWidget {
   Widget build(BuildContext context) => const Divider(height: 1);
 }
 
-/// A small status label: a dot and a word.
+/// A status badge, as on the web: mono caps in a small rounded rectangle with a dot, a soft fill and a matching border.
 class StatusPill extends StatelessWidget {
-  const StatusPill(this.label, {super.key, required this.color, required this.background, this.pulse = false});
+  const StatusPill(this.label, {super.key, required this.color, required this.background, required this.border, this.dot = true});
 
   final String label;
   final Color color;
   final Color background;
-  final bool pulse;
+  final Color border;
+  final bool dot;
 
   @override
   Widget build(BuildContext context) => Semantics(
-        label: 'Status: $label',
-        excludeSemantics: true,
-        child: DecoratedBox(
-          decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(999)),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Container(width: 6, height: 6, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+    label: 'Status: $label',
+    excludeSemantics: true,
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (dot) ...[
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
               const SizedBox(width: 6),
-              Flexible(child: Text(label, style: AppText.meta.copyWith(color: color))),
-            ]),
-          ),
+            ],
+            Flexible(
+              child: Text(label.toUpperCase(), style: AppText.badge.copyWith(color: color)),
+            ),
+          ],
         ),
-      );
+      ),
+    ),
+  );
 }
 
-/// A message about something that stopped: a rule (warning) or a failure (negative), with an
-/// optional Retry.
+/// A pill with a stroke for a rule of the poll: `Age 18+`. The web's `.chip`.
+class RuleChip extends StatelessWidget {
+  const RuleChip(this.label, {super.key});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: AppColors.paper,
+      borderRadius: BorderRadius.circular(999),
+      border: Border.all(color: AppColors.stroke),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: Text(label, style: AppText.meta.copyWith(fontWeight: FontWeight.w500)),
+    ),
+  );
+}
+
+/// A message about something that stopped: a rule (warning, on the warm fill) or a failure (negative, on the red fill), with an optional
+/// Retry. Copy details stays at hand, as a quiet text button.
 class Notice extends StatelessWidget {
   const Notice({super.key, required this.error, this.onRetry, this.extra});
 
@@ -239,43 +453,50 @@ class Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final warning = error.tone == ErrorTone.warning;
-    final color = warning ? AppColors.warning : AppColors.negative;
+    final color = warning ? AppColors.warningInk : AppColors.negative;
+    final copy = !warning && (error.report ?? error.detail) != null;
     return Semantics(
       container: true,
       liveRegion: true,
       child: Panel(
-        color: AppColors.paper,
-        border: color,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 2),
-              child: Icon(warning ? Icons.info_outline : Icons.error_outline, size: 20, color: color),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        color: warning ? AppColors.warningSoft : AppColors.negativeSoft,
+        border: warning ? AppColors.warningBorder : AppColors.negativeBorder,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(warning ? Icons.info_outline : Icons.error_outline, size: 20, color: color),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(error.title, style: AppText.section.copyWith(color: color)),
+                ),
+              ],
             ),
-            const SizedBox(width: 10),
-            Expanded(child: Text(error.title, style: AppText.section.copyWith(color: color))),
-          ]),
-          const SizedBox(height: 6),
-          Text(error.message, style: AppText.body),
-          if (!warning && error.detail != null && error.detail != error.message) ...[
-            const SizedBox(height: 8),
-            Text(error.detail!, style: AppText.monoMeta, maxLines: 10, overflow: TextOverflow.ellipsis),
+            const SizedBox(height: 6),
+            Text(error.message, style: AppText.body.copyWith(color: color)),
+            if (!warning && error.detail != null && error.detail != error.message) ...[
+              const SizedBox(height: 8),
+              Text(error.detail!, style: AppText.monoMeta.copyWith(fontSize: 11), maxLines: 4, overflow: TextOverflow.ellipsis),
+            ],
+            if (copy || onRetry != null || extra != null) const SizedBox(height: 8),
+            if (extra != null) ...[extra!, const SizedBox(height: 8)],
+            if (onRetry != null) AppButton(label: 'Retry', icon: Icons.refresh, kind: ButtonKind.outline, compact: true, onPressed: onRetry),
+            if (copy)
+              AppButton(
+                label: 'Copy details',
+                icon: Icons.content_copy_outlined,
+                kind: ButtonKind.ghost,
+                compact: true,
+                onPressed: () => copyText(context, error.report ?? '${error.title}\n${error.message}\n${error.detail}', 'Copied the details'),
+              ),
           ],
-          if (!warning && (error.report ?? error.detail) != null) ...[
-            const SizedBox(height: 8),
-            AppButton(
-              label: 'Copy details',
-              icon: Icons.content_copy_outlined,
-              kind: ButtonKind.outline,
-              onPressed: () => copyText(context, error.report ?? '${error.title}\n${error.message}\n${error.detail}', 'Copied the details'),
-            ),
-          ],
-          if (extra != null) ...[const SizedBox(height: 8), extra!],
-          if (onRetry != null) ...[
-            const SizedBox(height: 12),
-            AppButton(label: 'Retry', icon: Icons.refresh, kind: ButtonKind.outline, onPressed: onRetry),
-          ],
-        ]),
+        ),
       ),
     );
   }
@@ -300,21 +521,26 @@ class Segmented<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
-        container: true,
-        label: label,
-        child: DecoratedBox(
-          decoration: BoxDecoration(color: AppColors.chrome, borderRadius: AppRadius.border),
-          child: Padding(
-            padding: const EdgeInsets.all(3),
-            child: IntrinsicHeight(
-              child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                for (final s in segments)
-                  Expanded(child: _SegmentButton(label: s.label, selected: s.value == value, enabled: enabled, onTap: () => onChanged(s.value))),
-              ]),
-            ),
+    container: true,
+    label: label,
+    child: DecoratedBox(
+      decoration: BoxDecoration(color: AppColors.chrome, borderRadius: AppRadius.border),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final s in segments)
+                Expanded(
+                  child: _SegmentButton(label: s.label, selected: s.value == value, enabled: enabled, onTap: () => onChanged(s.value)),
+                ),
+            ],
           ),
         ),
-      );
+      ),
+    ),
+  );
 }
 
 class _SegmentButton extends StatelessWidget {
@@ -327,35 +553,35 @@ class _SegmentButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Semantics(
-        button: true,
-        selected: selected,
-        enabled: enabled,
-        label: label,
-        excludeSemantics: true,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? onTap : null,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            constraints: const BoxConstraints(minHeight: 40),
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            decoration: BoxDecoration(
-              color: selected ? AppColors.paper : Colors.transparent,
-              borderRadius: BorderRadius.circular(AppRadius.r - 1),
-              border: Border.all(color: selected ? AppColors.ink : Colors.transparent),
-            ),
-            child: Text(
-              label,
-              textAlign: TextAlign.center,
-              style: AppText.body.copyWith(
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                color: !enabled ? AppColors.muted2 : (selected ? AppColors.ink : AppColors.muted),
-              ),
-            ),
+    button: true,
+    selected: selected,
+    enabled: enabled,
+    label: label,
+    excludeSemantics: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: enabled ? onTap : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        constraints: const BoxConstraints(minHeight: 40),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.paper : Colors.transparent,
+          borderRadius: BorderRadius.circular(AppRadius.r - 1),
+          border: Border.all(color: selected ? AppColors.ink : Colors.transparent),
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: AppText.body.copyWith(
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: !enabled ? AppColors.muted2 : (selected ? AppColors.ink : AppColors.muted),
           ),
         ),
-      );
+      ),
+    ),
+  );
 }
 
 /// A pulsing grey bar that stands in for a value that is loading.
@@ -390,13 +616,13 @@ class _SkeletonState extends State<Skeleton> with SingleTickerProviderStateMixin
 
   @override
   Widget build(BuildContext context) => FadeTransition(
-        opacity: Tween<double>(begin: 0.45, end: 1).animate(_controller),
-        child: Container(
-          width: widget.width,
-          height: widget.height,
-          decoration: BoxDecoration(color: AppColors.chrome, borderRadius: BorderRadius.circular(3)),
-        ),
-      );
+    opacity: Tween<double>(begin: 0.45, end: 1).animate(_controller),
+    child: Container(
+      width: widget.width,
+      height: widget.height,
+      decoration: BoxDecoration(color: AppColors.chrome, borderRadius: BorderRadius.circular(3)),
+    ),
+  );
 }
 
 /// A turning arc for work in progress. A still arc when the phone asks for reduced motion.
@@ -430,11 +656,11 @@ class _SpinnerState extends State<Spinner> with SingleTickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) => SizedBox(
-        width: widget.size,
-        height: widget.size,
-        child: RotationTransition(
-          turns: _controller,
-          child: const CircularProgressIndicator(value: 0.7, strokeWidth: 2.5, backgroundColor: AppColors.stroke),
-        ),
-      );
+    width: widget.size,
+    height: widget.size,
+    child: RotationTransition(
+      turns: _controller,
+      child: const CircularProgressIndicator(value: 0.7, strokeWidth: 2.5, backgroundColor: AppColors.stroke),
+    ),
+  );
 }

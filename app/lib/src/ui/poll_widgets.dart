@@ -5,7 +5,7 @@ import 'format.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// The status label of a poll.
+/// The status badge of a poll, in the colours of the web's `.badge`.
 class PollPill extends StatelessWidget {
   const PollPill(this.phase, {super.key});
 
@@ -13,14 +13,14 @@ class PollPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => switch (phase) {
-        PollPhase.open => const StatusPill('Open', color: AppColors.green, background: AppColors.greenSoft),
-        PollPhase.preparing => const StatusPill('Preparing', color: AppColors.warning, background: AppColors.warningSoft),
-        PollPhase.scheduled => const StatusPill('Not open yet', color: AppColors.warning, background: AppColors.warningSoft),
-        PollPhase.tallying => const StatusPill('Counting', color: AppColors.muted, background: AppColors.chrome),
-        PollPhase.decrypting => const StatusPill('Decrypting', color: AppColors.muted, background: AppColors.chrome),
-        PollPhase.finalResult => const StatusPill('Result', color: AppColors.ink, background: AppColors.chrome),
-        PollPhase.failed => const StatusPill('Failed', color: AppColors.negative, background: AppColors.negativeSoft),
-        PollPhase.stalled => const StatusPill('Stalled', color: AppColors.negative, background: AppColors.negativeSoft),
+        PollPhase.open => const StatusPill('Open', color: AppColors.green, background: AppColors.greenSoft, border: AppColors.greenBorder),
+        PollPhase.preparing => const StatusPill('Preparing', color: AppColors.info, background: AppColors.infoSoft, border: AppColors.infoBorder),
+        PollPhase.scheduled => const StatusPill('Not open yet', color: AppColors.info, background: AppColors.infoSoft, border: AppColors.infoBorder),
+        PollPhase.tallying => const StatusPill('Counting', color: AppColors.warning, background: AppColors.warningSoft, border: AppColors.warningBorder),
+        PollPhase.decrypting => const StatusPill('Decrypting', color: AppColors.warning, background: AppColors.warningSoft, border: AppColors.warningBorder),
+        PollPhase.finalResult => const StatusPill('Result', color: AppColors.paper, background: AppColors.ink, border: AppColors.ink, dot: false),
+        PollPhase.failed => const StatusPill('Failed', color: AppColors.negative, background: AppColors.negativeSoft, border: AppColors.negativeBorder),
+        PollPhase.stalled => const StatusPill('Stalled', color: AppColors.negative, background: AppColors.negativeSoft, border: AppColors.negativeBorder),
       };
 }
 
@@ -36,6 +36,27 @@ class PollPill extends StatelessWidget {
       PollPhase.stalled => ('This poll stalled', 'The committee never published a key before the window closed. No ballot can be cast.'),
     };
 
+/// The mono caps line above a poll's title: `#1 · INTERFOLD`.
+String pollEyebrow(Poll poll) {
+  final id = poll.boardId != null ? '#${poll.boardId}' : 'Round ${poll.shortId}';
+  final org = poll.metadata?.organisation;
+  return (org == null || org.isEmpty ? id : '$id · $org').toUpperCase();
+}
+
+/// What a voter has to prove to take part, as the chips of the web: `Age 18+`, `Mock IDs accepted`.
+class RuleChips extends StatelessWidget {
+  const RuleChips(this.rules, {super.key});
+
+  final PollRules rules;
+
+  @override
+  Widget build(BuildContext context) => Wrap(spacing: 6, runSpacing: 6, children: [
+        if (rules.minAge > 0) RuleChip('Age ${rules.minAge}+'),
+        if (rules.nationalityMode != NationalityMode.none) RuleChip(rules.nationalityText),
+        RuleChip(rules.allowMockDocuments ? 'Mock IDs accepted' : 'Real documents only'),
+      ]);
+}
+
 /// What a voter has to prove to take part, in plain words.
 class RulesRows extends StatelessWidget {
   const RulesRows(this.rules, {super.key});
@@ -50,19 +71,37 @@ class RulesRows extends StatelessWidget {
       ]);
 }
 
-/// A poll in the list.
+/// A label and a figure on one line, the web's `.stat-line`.
+class StatLine extends StatelessWidget {
+  const StatLine(this.label, this.value, {super.key});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: Text(label, style: AppText.meta)),
+          const SizedBox(width: 12),
+          Text(value, style: AppText.meta.copyWith(color: AppColors.ink, fontWeight: FontWeight.w600)),
+        ]),
+      );
+}
+
+/// A poll in the list, as the web's `.poll-row`: badge and number, serif title, description, rule chips, and the window under a rule.
 class PollListItem extends StatelessWidget {
-  const PollListItem({super.key, required this.poll, required this.now, required this.current, required this.onTap});
+  const PollListItem({super.key, required this.poll, required this.now, required this.onTap});
 
   final Poll poll;
   final int now;
-  final bool current;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final phase = poll.phase(now, null);
-    final org = poll.metadata?.organisation;
+    final description = poll.metadata?.description ?? '';
+    final tally = poll.tally;
     return Semantics(
       button: true,
       label: '${poll.title}. ${phaseText(poll, phase, now).$1}',
@@ -72,20 +111,30 @@ class PollListItem extends StatelessWidget {
         onTap: onTap,
         child: Panel(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
-              Expanded(child: Meta(current ? 'Current poll${org == null ? '' : '  ·  $org'}' : (org ?? 'Round ${poll.shortId}'))),
-              const SizedBox(width: 8),
+            Wrap(spacing: 10, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
               PollPill(phase),
+              Text(pollEyebrow(poll), style: AppText.eyebrow.copyWith(fontSize: 11)),
             ]),
+            const SizedBox(height: 12),
+            Text(poll.title, style: AppText.card),
+            if (description.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(description, style: AppText.bodyMuted, maxLines: 2, overflow: TextOverflow.ellipsis),
+            ],
+            const SizedBox(height: 12),
+            RuleChips(poll.rules),
+            const SizedBox(height: 14),
+            const Rule(),
             const SizedBox(height: 10),
-            Text(poll.title, style: AppText.panel),
-            const SizedBox(height: 6),
-            Text(phaseText(poll, phase, now).$2, style: AppText.bodyMuted),
-            const SizedBox(height: 10),
-            if (poll.tally != null) Meta('Result: ${[for (var i = 0; i < poll.tally!.length; i++) '${poll.optionLabel(i)} ${poll.tally![i]}'].join(' · ')}')
-            else Meta('${formatLocal(poll.opensAt)} to ${formatLocal(poll.closesAt)}'),
-            const SizedBox(height: 2),
-            Meta('${poll.rules.ageText} · ${poll.rules.nationalityText} · ${poll.rules.documentsText}'),
+            switch (phase) {
+              PollPhase.open => StatLine('Closes in', formatDuration(Duration(seconds: poll.closesAt - now))),
+              PollPhase.scheduled || PollPhase.preparing => StatLine('Opens', formatLocal(poll.opensAt)),
+              _ => StatLine('Closed', formatLocal(poll.closesAt)),
+            },
+            if (tally != null)
+              StatLine('Result', [for (var i = 0; i < tally.length; i++) '${poll.optionLabel(i)} ${tally[i]}'].join(' · '))
+            else
+              StatLine('Options', '${poll.numOptions}'),
           ]),
         ),
       ),
