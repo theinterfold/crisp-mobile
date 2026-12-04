@@ -57,6 +57,10 @@ class AztecEngine with WidgetsBindingObserver {
   final _progress = StreamController<EngineProgress>.broadcast();
   final _passport = StreamController<Map<String, dynamic>>.broadcast();
   final _logs = <String>[];
+
+  /// Where the time of each command went, one block per command (see `web/src/perf.ts`): wall time, node calls, sync and the ACVM's
+  /// compute against its oracle waits, per phase. Sessions copy the part that belongs to them.
+  final perfLog = <String>[];
   final _sockets = <int, WebSocket>{};
   var _nextId = 1;
   Future<void>? _starting;
@@ -152,6 +156,7 @@ class AztecEngine with WidgetsBindingObserver {
 
   /// Runs a command of the page (`l1.*`, `passport.*`, `env`) or of the Aztec worker and returns its JSON result.
   Future<Object?> callRaw(String cmd, [Map<String, dynamic> args = const {}, Duration timeout = const Duration(minutes: 5)]) async {
+    if (_wasBackgrounded) await _checkServer();
     final web = controller.value;
     if (web == null) throw StateError('The engine is not started.');
     // Commands of the worker wait until its module is loaded; the page answers its own at once.
@@ -185,6 +190,7 @@ class AztecEngine with WidgetsBindingObserver {
         if (kDebugMode) debugPrint('[engine] result #${message['id']} ${message['cmd']} ok=${message['ok']}');
         final completer = _pending[message['id']];
         if (completer == null) return;
+        _recordPerf(message);
         if (message['ok'] == true) {
           completer.complete(message['result']);
         } else {
@@ -203,6 +209,33 @@ class AztecEngine with WidgetsBindingObserver {
         if (_logs.length > 400) _logs.removeRange(0, 100);
         if (message['level'] != 'debug') debugPrint('[engine] $line');
     }
+  }
+
+  void _recordPerf(Map<String, dynamic> message) {
+    final phases = message['perf'] as List<dynamic>?;
+    if (phases == null) return;
+    String sec(num ms) => (ms / 1000).toStringAsFixed(1);
+    final lines = <String>['${message['cmd']} (${message['ok'] == true ? 'ok' : 'failed'}) ${sec((message['wallMs'] as num?) ?? 0)} s'];
+    for (final p in phases.cast<Map<String, dynamic>>()) {
+      final rpc = p['rpc'] as Map<String, dynamic>;
+      final sync = p['sync'] as Map<String, dynamic>;
+      final anchor = p['anchor'] as Map<String, dynamic>;
+      final acvm = p['acvm'] as Map<String, dynamic>;
+      final wall = p['wallMs'] as num;
+      if (wall < 500 && rpc['calls'] == 0 && sync['n'] == 0 && acvm['runs'] == 0) continue;
+      final parts = <String>[
+        'wall ${sec(wall)} s',
+        if ((rpc['calls'] as num) > 0) 'node ${rpc['calls']} calls ${sec(rpc['ms'] as num)} s (${(rpc['top'] as List<dynamic>).join(', ')})',
+        if ((sync['n'] as num) > 0) 'sync ${sync['n']}x ${sec(sync['ms'] as num)} s',
+        if ((anchor['n'] as num) > 0) 'anchor ${anchor['n']}x ${sec(anchor['ms'] as num)} s',
+        if ((acvm['runs'] as num) > 0)
+          'acvm ${acvm['runs']} runs: compute ${sec(acvm['cpuMs'] as num)} s + oracles ${sec(acvm['oracleMs'] as num)} s, up to ${acvm['maxConcurrent']} at once',
+      ];
+      lines.add('  ${p['phase']}: ${parts.join(' · ')}');
+    }
+    perfLog.add(lines.join('\n'));
+    if (perfLog.length > 40) perfLog.removeAt(0);
+    debugPrint('[perf] ${lines.join('\n')}');
   }
 
   /// `Name · steps: 12s register: read the round, … · first stack lines`, from a failed result of the worker.
@@ -294,11 +327,28 @@ class AztecEngine with WidgetsBindingObserver {
     }
   }
 
+  var _wasBackgrounded = false;
+
+  /// After the app was in the background, the loopback server may be dead (see [LoopbackServer.ensureListening]): bind it again before
+  /// the next command, since a chunk the page has not loaded yet comes from it.
+  Future<void> _checkServer() async {
+    _wasBackgrounded = false;
+    try {
+      await _server?.ensureListening();
+    } catch (error) {
+      debugPrint('[engine] $error');
+    }
+  }
+
   /// A phone that was in the background has stale sockets: the page is told they closed, so its bridge reconnects at once and asks the
   /// bridge to replay what the ZKPassport app sent meanwhile. The old sockets are dropped without waiting for their close handshake.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
+    if (state != AppLifecycleState.resumed) {
+      _wasBackgrounded = true;
+      return;
+    }
+    unawaited(_checkServer());
     for (final id in _sockets.keys.toList()) {
       final socket = _sockets.remove(id)!;
       _toPage({'type': 'ws', 'op': 'close', 'id': id, 'code': 1006, 'reason': 'app resumed', 'wasClean': false});
