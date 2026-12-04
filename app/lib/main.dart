@@ -16,28 +16,19 @@ Future<void> main() async {
   runApp(const CrispApp());
 }
 
-class CrispApp extends StatelessWidget {
+/// The app is one list: the polls of the poll board (poll.theinterfold.com), each collecting its ballots privately on Aztec.
+///
+/// The engine's WebView is hosted above the Navigator (`MaterialApp.builder`), so it stays in the view hierarchy on every route. Hosted by
+/// the list page, it left the hierarchy when a poll's page covered the list, WebKit saw a hidden page and suspended the engine's WebContent
+/// process: the worker froze for 30 s at a time, a vote took 6 minutes.
+class CrispApp extends StatefulWidget {
   const CrispApp({super.key});
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'CRISP',
-        debugShowCheckedModeBanner: false,
-        theme: buildTheme(),
-        themeMode: ThemeMode.light,
-        home: const AnnotatedRegion<SystemUiOverlayStyle>(value: SystemUiOverlayStyle.dark, child: HomePage()),
-      );
+  State<CrispApp> createState() => _CrispAppState();
 }
 
-/// The app is one list: the polls of the poll board (poll.theinterfold.com), each collecting its ballots privately on Aztec.
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
-
-  @override
-  State<HomePage> createState() => _HomePageState();
-}
-
-class _HomePageState extends State<HomePage> {
+class _CrispAppState extends State<CrispApp> {
   static const _config = AztecPollConfig();
   late final AztecEngine _engine = AztecEngine(_config);
   late final AztecPolls _polls = AztecPolls(config: _config, engine: _engine);
@@ -51,5 +42,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   @override
-  Widget build(BuildContext context) => EngineHost(engine: _engine, child: Scaffold(body: PollsPage(polls: _polls)));
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'CRISP',
+        debugShowCheckedModeBanner: false,
+        theme: buildTheme(),
+        themeMode: ThemeMode.light,
+        builder: (context, navigator) => EngineHost(engine: _engine, child: navigator!),
+        home: AnnotatedRegion<SystemUiOverlayStyle>(value: SystemUiOverlayStyle.dark, child: Scaffold(body: PollsPage(polls: _polls))),
+      );
 }

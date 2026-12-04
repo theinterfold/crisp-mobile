@@ -78,6 +78,8 @@ window.engine = {
       return
     }
     const { id, cmd, args } = message as unknown as Command
+    // A page WebKit counts as hidden is suspended in the background: say so before the command that will suffer.
+    if (document.visibilityState !== 'visible') diag(`WARNING the page is ${document.visibilityState} before command ${cmd} (${clock()})`)
     const handler = pageCommands[cmd]
     if (!handler) {
       worker.postMessage({ id, cmd, args })
