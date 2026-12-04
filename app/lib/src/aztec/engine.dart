@@ -35,6 +35,29 @@ class EngineException implements Exception {
   String toString() => '$message ($command)';
 }
 
+/// The last [capacity] entries of a log, counted from the start: a session notes [total] when it begins and later asks for [since] it, which
+/// stays right after old entries were dropped.
+class LogTail {
+  LogTail(this.capacity);
+
+  final int capacity;
+  final _lines = <String>[];
+  var _dropped = 0;
+
+  int get total => _dropped + _lines.length;
+
+  void add(String line) {
+    _lines.add(line);
+    if (_lines.length > capacity) {
+      _lines.removeAt(0);
+      _dropped++;
+    }
+  }
+
+  List<String> since(int mark) => mark >= _dropped ? _lines.sublist(mark - _dropped) : List.of(_lines);
+}
+
+
 /// The Aztec engine: the poll web app's Aztec stack (PXE, wallet, `CrispAztec`, staging pass, ZKPassport SDK) running in a hidden WebView,
 /// served from the app itself. Every proof of the engine is made by the app's native Barretenberg, through the loopback server.
 ///
@@ -60,7 +83,17 @@ class AztecEngine with WidgetsBindingObserver {
 
   /// Where the time of each command went, one block per command (see `web/src/perf.ts`): wall time, node calls, sync and the ACVM's
   /// compute against its oracle waits, per phase. Sessions copy the part that belongs to them.
-  final perfLog = <String>[];
+  ///
+  /// It also holds the diagnostics lines in the order they happened, each with the phone's clock: the Dart side of every native proving
+  /// request (`dart bbapi#…`), the app's lifecycle, and what the page and the worker report of themselves (`page`, `worker`: their
+  /// visibility, and event-loop stalls of a second or more with the time they ended).
+  final perfLog = LogTail(800);
+
+  void _trace(String line) {
+    final stamped = '${DateTime.now().toIso8601String().substring(11, 23)} $line';
+    perfLog.add(stamped);
+    if (kDebugMode) debugPrint('[trace] $stamped');
+  }
   final _sockets = <int, WebSocket>{};
   var _nextId = 1;
   Future<void>? _starting;
@@ -126,7 +159,7 @@ class AztecEngine with WidgetsBindingObserver {
   }
 
   Future<void> _start() async {
-    final server = LoopbackServer(onControl: kDebugMode || const bool.fromEnvironment('ENGINE_CTL') ? _control : null);
+    final server = LoopbackServer(onControl: kDebugMode || const bool.fromEnvironment('ENGINE_CTL') ? _control : null, onTrace: _trace);
     await server.start();
     _server = server;
 
@@ -203,6 +236,8 @@ class AztecEngine with WidgetsBindingObserver {
         _passport.add(message..remove('type'));
       case 'ws':
         unawaited(_socketCommand(message));
+      case 'diag':
+        _trace('${message['source']}: ${message['text']}');
       case 'log':
         final line = '${message['level']} ${message['text']}';
         _logs.add(line);
@@ -224,7 +259,9 @@ class AztecEngine with WidgetsBindingObserver {
       final retries = p['retries'] as Map<String, dynamic>?;
       final lag = p['lag'] as Map<String, dynamic>?;
       final wall = p['wallMs'] as num;
-      if (wall < 500 && rpc['calls'] == 0 && sync['n'] == 0 && acvm['runs'] == 0) continue;
+      final stalled = lag != null && (lag['maxMs'] as num) >= 250;
+      final retried = retries != null && (retries['n'] as num) > 0;
+      if (wall < 500 && rpc['calls'] == 0 && sync['n'] == 0 && acvm['runs'] == 0 && !stalled && !retried) continue;
       final parts = <String>[
         'wall ${sec(wall)} s',
         if ((rpc['calls'] as num) > 0) 'node ${rpc['calls']} calls ${sec(rpc['ms'] as num)} s (${(rpc['top'] as List<dynamic>).join(', ')})',
@@ -256,7 +293,6 @@ class AztecEngine with WidgetsBindingObserver {
       if (inner is Map) lines.add('  command timings: ${inner.entries.map((e) => '${e.key} ${sec(e.value as num)} s').join(', ')}');
     }
     perfLog.add(lines.join('\n'));
-    if (perfLog.length > 40) perfLog.removeAt(0);
     debugPrint('[perf] ${lines.join('\n')}');
   }
 
@@ -367,8 +403,7 @@ class AztecEngine with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // A phone that locks its screen suspends the app and its WebView: the log says when that happened to a run.
-    perfLog.add('app ${state.name} at ${DateTime.now().toIso8601String().substring(11, 19)}');
-    if (perfLog.length > 40) perfLog.removeAt(0);
+    _trace('app ${state.name}');
     if (state != AppLifecycleState.resumed) {
       _wasBackgrounded = true;
       return;
@@ -403,7 +438,9 @@ class AztecEngine with WidgetsBindingObserver {
   }
 }
 
-/// Keeps the engine's WebView in the widget tree, one pixel wide and out of sight: a WKWebView outside the view hierarchy is throttled.
+/// Keeps the engine's WebView in the widget tree at the size of the screen and fully opaque, under the app's own (opaque) content. WebKit
+/// treats a web view it cannot see (outside the hierarchy, tiny, nearly transparent) as a background page and throttles it: the engine's
+/// worker stalled for about 29 s at a time on an iPhone while the WebView was one pixel wide at 1 % opacity.
 class EngineHost extends StatelessWidget {
   const EngineHost({super.key, required this.engine, required this.child});
 
@@ -412,16 +449,12 @@ class EngineHost extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Stack(textDirection: TextDirection.ltr, children: [
-        Positioned.fill(child: child),
-        Positioned(
-          left: 0,
-          bottom: 0,
-          width: 1,
-          height: 1,
+        Positioned.fill(
           child: ValueListenableBuilder<WebViewController?>(
             valueListenable: engine.controller,
-            builder: (context, web, _) => web == null ? const SizedBox.shrink() : IgnorePointer(child: Opacity(opacity: 0.01, child: WebViewWidget(controller: web))),
+            builder: (context, web, _) => web == null ? const SizedBox.shrink() : ExcludeSemantics(child: IgnorePointer(child: WebViewWidget(controller: web))),
           ),
         ),
+        Positioned.fill(child: child),
       ]);
 }

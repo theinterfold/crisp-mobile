@@ -18,7 +18,12 @@ import '../srs.dart';
 ///
 /// A debug build also serves `/__ctl/call`, which runs an engine command (see [onControl]); release builds do not.
 class LoopbackServer {
-  LoopbackServer({this.onControl});
+  LoopbackServer({this.onControl, this.onTrace});
+
+  /// Hears one line per native proving request: when it arrived, how long its body took, how long the native call took and when the answer
+  /// was sent. The worker reports its own view of the same calls, so a stall can be placed in the app, in WebKit or in the whole process.
+  final void Function(String line)? onTrace;
+  var _bbapiCount = 0;
 
   /// Runs `/__ctl/<name>` of a debug build; the answer is JSON-encoded.
   final Future<Object?> Function(String name, String body)? onControl;
@@ -144,15 +149,32 @@ class LoopbackServer {
   }
 
   Future<void> _bbapi(HttpRequest request) async {
+    final id = ++_bbapiCount;
+    final started = Stopwatch()..start();
     final builder = BytesBuilder(copy: false);
     await for (final chunk in request) {
       builder.add(chunk);
     }
+    final input = builder.takeBytes();
+    final name = _commandName(input);
+    final bodyMs = started.elapsedMilliseconds;
     // The BN254 SRS is native state shared with the ballot prover; the engine sends none of its own.
     await Srs.ensure();
-    final output = await bbapiCall(input: builder.takeBytes());
+    final nativeFrom = started.elapsedMilliseconds;
+    final output = await bbapiCall(input: input);
+    final nativeMs = started.elapsedMilliseconds - nativeFrom;
     request.response.headers.contentType = ContentType.binary;
     request.response.headers.contentLength = output.length;
     request.response.add(output);
+    onTrace?.call('dart bbapi#$id $name: ${input.length} B in (body $bodyMs ms), native $nativeMs ms, ${output.length} B out, answered');
+  }
+
+  /// The command name of a msgpack `[[name, args]]` request, read from the first bytes.
+  static String _commandName(Uint8List input) {
+    if (input.length < 4 || input[0] != 0x91 || input[1] != 0x92) return '?';
+    final tag = input[2];
+    if ((tag & 0xe0) == 0xa0) return utf8.decode(input.sublist(3, 3 + (tag & 0x1f)), allowMalformed: true);
+    if (tag == 0xd9 && input.length > 4 + input[3]) return utf8.decode(input.sublist(4, 4 + input[3]), allowMalformed: true);
+    return '?';
   }
 }

@@ -74,6 +74,12 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       final poll = await polls.loadRound(_poll.e3Id, withScope: true);
       final status = await polls.roundStatus(poll);
       final memory = await polls.memory.read(poll.e3Id);
+      // Ballots no receipt has settled (the app was closed after the node accepted them) are followed again.
+      if (memory.pendingVotes.isNotEmpty) {
+        unawaited(polls.resumeConfirmations(poll.e3Id, memory).then((_) {
+          if (mounted) unawaited(_load());
+        }));
+      }
       final slot = await polls.secrets.slotKey(poll.e3Id);
       if (!mounted) return;
       setState(() {

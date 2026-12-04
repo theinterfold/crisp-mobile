@@ -458,6 +458,7 @@ async function stage(args: Json): Promise<Json> {
   const staged = { e3Id, slot: args.slot as Address, ciphertext, ciphertextCommitment: args.ciphertextCommitment as Hex, parentIndexPlusOne: args.parentIndexPlusOne as number }
   const census = { leaves: (args.census.leaves as string[]).map((leaf) => BigInt(leaf)), root: BigInt(args.census.root) }
   const timings: Record<string, number> = {}
+  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
 
   mark('stage: prove the staging pass')
   progress('pass', 'Proving you hold a registered slot, without saying which')
@@ -490,7 +491,8 @@ async function stage(args: Json): Promise<Json> {
   const attested = availabilityDigest({ l1ChainId, program, e3Id, inputId: id, expiresAt: attestation.expiresAt })
   if (!(await isSignedBy(attested, attestation.signature, args.availabilitySigner))) throw new Error('The attestation is not signed by the availability signer')
   timings['attestation_check'] = Math.round(performance.now() - checking)
-  return { attestation, timings }
+  // `bbCalls` says whether the staging pass proof ran on the native prover (calls to `/__bbapi`) or somewhere else.
+  return { attestation, timings, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
 }
 
 const toBigints = (fields: string[]): bigint[] => fields.map((field) => BigInt(field))
@@ -535,19 +537,35 @@ async function cast(args: Json): Promise<Json> {
   }
 }
 
-/** Waits until the node has put a transaction in a block (or reports that it was dropped or reverted). */
+/**
+ * Where a transaction the node accepted ended up. `failed` is only a receipt that says so: the node dropped the transaction (after a short
+ * grace, as `waitForTx` allows) or it was mined and reverted. A deadline, a failed `getTxReceipt` call and anything else says nothing about
+ * the transaction, so the answer is `unknown` and the host asks again.
+ */
 async function confirm(args: Json): Promise<Json> {
-  const [{ waitForTx }, { TxHash, TxStatus }] = await Promise.all([import('@aztec-labs/aztec.js/node'), import('@aztec-labs/stdlib/tx')])
+  const { TxHash, TxStatus } = await import('@aztec-labs/stdlib/tx')
   const node = await getNode()
-  try {
-    const receipt = await waitForTx(node, TxHash.fromString(args.txHash as string), {
-      waitForStatus: TxStatus.PROPOSED,
-      timeout: (args.timeoutSec as number | undefined) ?? 600,
-    })
-    return { included: true, status: String(receipt.status), blockNumber: receipt.blockNumber === undefined ? undefined : Number(receipt.blockNumber) }
-  } catch (error) {
-    return { included: false, error: error instanceof Error ? error.message : String(error) }
+  const hash = TxHash.fromString(args.txHash as string)
+  const deadline = Date.now() + ((args.timeoutSec as number | undefined) ?? 120) * 1000
+  const startedAt = Date.now()
+  const DROPPED_GRACE_MS = 5000
+  let lastError: string | undefined
+  while (Date.now() < deadline) {
+    try {
+      const receipt = await node.getTxReceipt(hash)
+      lastError = undefined
+      if (receipt.isDropped()) {
+        if (Date.now() - startedAt > DROPPED_GRACE_MS) return { state: 'failed', error: `The node dropped the transaction. ${receipt.error ?? ''}`.trim() }
+      } else if (receipt.isMined()) {
+        if (!receipt.hasExecutionSucceeded()) return { state: 'failed', error: `The transaction reverted: ${receipt.executionResult}. ${receipt.error ?? ''}`.trim() }
+        return { state: 'included', status: String(receipt.status ?? TxStatus.PROPOSED), blockNumber: receipt.blockNumber === undefined ? undefined : Number(receipt.blockNumber) }
+      }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error)
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000))
   }
+  return { state: 'unknown', error: lastError ?? 'The transaction is not in a block yet' }
 }
 
 /** A real, cheap private transaction (an empty call batch, fee paid by the SponsoredFPC): proves the engine and native proving work end to end. */
@@ -607,7 +625,8 @@ function start() {
       onLog(level, args)
     }
   }
-  startLagSampler()
+  // A stall of a second or more is reported at once, with the clock time it ended, so the host can line it up with its own timeline.
+  startLagSampler((lateMs) => post({ type: 'diag', source: 'worker', text: `event loop stalled ${(lateMs / 1000).toFixed(1)} s, ended ${new Date().toISOString().slice(11, 23)}` }))
   self.addEventListener('error', (e) => onLog('error', [`worker error ${e.message} @ ${e.filename}:${e.lineno}`]))
   self.addEventListener('unhandledrejection', (e) => onLog('error', [`unhandledrejection ${e.reason?.stack ?? e.reason}`]))
 
@@ -625,6 +644,7 @@ function start() {
       progress('sending', 'Sending the transaction to Aztec')
     }
     if (ms !== undefined && ms > 500) console.info(`[bb] ${command} ${ms.toFixed(0)} ms`)
+    if (ms !== undefined && ms >= 2000) post({ type: 'diag', source: 'worker', text: `bbapi ${command} took ${(ms / 1000).toFixed(1)} s, answered ${new Date().toISOString().slice(11, 23)}` })
   })
 
   self.onmessage = async (event: MessageEvent<{ id: number; cmd: string; args?: Json }>) => {

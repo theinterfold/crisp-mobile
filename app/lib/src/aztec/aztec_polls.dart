@@ -15,17 +15,27 @@ import 'aztec_store.dart';
 import 'engine.dart';
 import 'poll_models.dart';
 
-/// Keeps the screen on while [body] runs. A phone that locks its screen suspends the app, and with it the prover and the engine's WebView:
-/// a vote takes minutes, and the screen's auto-lock is 30 s on many phones.
-Future<T> keepAwake<T>(Future<T> Function() body) async {
-  try {
-    await WakelockPlus.enable();
-  } catch (error) {
-    debugPrint('[polls] could not keep the screen on: $error');
+/// Keeps the screen on from [acquire] to [release]. A phone that locks its screen suspends the app and, with it, the prover and the engine's
+/// WebView; a vote takes minutes and the screen's auto-lock is 30 s on many phones. Holds count, so two sessions never switch it off for each other.
+class ScreenHold {
+  static int _holds = 0;
+  bool _mine = false;
+
+  Future<void> acquire() async {
+    if (_mine) return;
+    _mine = true;
+    if (_holds++ > 0) return;
+    try {
+      await WakelockPlus.enable();
+    } catch (error) {
+      debugPrint('[polls] could not keep the screen on: $error');
+    }
   }
-  try {
-    return await body();
-  } finally {
+
+  Future<void> release() async {
+    if (!_mine) return;
+    _mine = false;
+    if (--_holds > 0) return;
     try {
       await WakelockPlus.disable();
     } catch (_) {}
@@ -220,6 +230,45 @@ class AztecPolls {
     return key != null && status.isRegistered(key.address) ? key : null;
   }
 
+  final _confirming = <String, Future<VoteConfirmation>>{};
+
+  /// Follows one ballot the node accepted until a receipt settles it, and records the outcome per transaction in the phone's memory. One
+  /// follower per transaction, whoever asks (the session that sent it, or the poll page after a restart).
+  ///
+  /// Only a receipt decides: included, or failed (the node dropped it, or it reverted). Everything else (a deadline, a node call that fails,
+  /// an engine that was stopped or is starting again) leaves the ballot as it is and asks again later, sooner at first.
+  Future<VoteConfirmation> confirmVote(BigInt e3Id, String tx) {
+    final running = _confirming[tx];
+    if (running != null) return running;
+    final follow = _follow(e3Id, tx).whenComplete(() => _confirming.remove(tx));
+    return _confirming[tx] = follow;
+  }
+
+  Future<VoteConfirmation> _follow(BigInt e3Id, String tx) async {
+    var pause = const Duration(seconds: 5);
+    while (true) {
+      try {
+        final result = await engine.call('confirm', {'txHash': tx, 'timeoutSec': 120}, const Duration(minutes: 3));
+        final state = result['state'];
+        if (state == 'included' || state == 'failed') {
+          final outcome = state == 'included' ? VoteOutcome.included : VoteOutcome.failed;
+          await memory.update(e3Id, (m) => m.settleVote(tx, outcome));
+          return VoteConfirmation(outcome, blockNumber: result['blockNumber'] as int?, reason: result['error'] as String?);
+        }
+        debugPrint('[polls] ballot $tx is not settled yet: ${result['error']}');
+      } catch (cause) {
+        debugPrint('[polls] confirming $tx did not finish: $cause');
+      }
+      await Future<void>.delayed(pause);
+      if (pause < const Duration(minutes: 1)) pause *= 2;
+    }
+  }
+
+  /// Follows every ballot of the poll that no receipt has settled (after the app was closed, say).
+  /// Completes when they are all settled, at once if there are none.
+  Future<void> resumeConfirmations(BigInt e3Id, PollMemory remembered) =>
+      Future.wait([for (final vote in remembered.pendingVotes) confirmVote(e3Id, vote.tx)]);
+
   RegistrationSession registration(Poll poll) => RegistrationSession(this, poll);
 
   CastSession cast(Poll poll, int option) => CastSession(this, poll, option);
@@ -228,6 +277,15 @@ class AztecPolls {
 // ---------------------------------------------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------------------------------------------
+
+/// What a receipt said of a ballot: [VoteOutcome.included] or [VoteOutcome.failed], never pending.
+class VoteConfirmation {
+  const VoteConfirmation(this.outcome, {this.blockNumber, this.reason});
+
+  final VoteOutcome outcome;
+  final int? blockNumber;
+  final String? reason;
+}
 
 enum RegistrationStep { preparing, waitingForPassport, scanned, provingOnPhone, registering, done, failed }
 
@@ -263,12 +321,17 @@ class RegistrationSession extends ChangeNotifier {
   StreamSubscription<EngineProgress>? _progress;
   bool _cancelled = false;
 
+  /// Held from the start to the outcome of the registration transaction (done, failed or cancelled), not to the end of [run]: [run] returns
+  /// once the ZKPassport app is open, and the proof and the transaction come later.
+  final _screen = ScreenHold();
+
   bool get active => step != RegistrationStep.done && step != RegistrationStep.failed;
 
   void _set(RegistrationStep next, String text, {DateTime? since}) {
     step = next;
     detail = text;
     detailSince = since;
+    if (!active) unawaited(_screen.release());
     notifyListeners();
   }
 
@@ -281,20 +344,23 @@ class RegistrationSession extends ChangeNotifier {
     _set(RegistrationStep.failed, 'Registration stopped');
   }
 
-  late final int _perfFrom = _polls.engine.perfLog.length;
+  late final int _perfFrom = _polls.engine.perfLog.total;
 
   /// Where the time went, from the engine's per-command tables since this session began.
-  String get perfText => _polls.engine.perfLog.skip(_perfFrom).join('\n');
+  String get perfText => _polls.engine.perfLog.since(_perfFrom).join('\n');
 
-  Future<void> run() => keepAwake(() async {
-        stopwatch.start();
-        _perfFrom;
-        try {
-          await _run();
-        } catch (cause) {
-          _fail(cause);
-        }
-      });
+  Future<void> run() async {
+    stopwatch.start();
+    _perfFrom;
+    await _screen.acquire();
+    try {
+      await _run();
+    } catch (cause) {
+      _fail(cause);
+      // `_fail` is silent after a cancel, which still ends the registration.
+      await _screen.release();
+    }
+  }
 
   Future<void> _run() async {
     final scope = poll.scope;
@@ -388,10 +454,11 @@ class RegistrationSession extends ChangeNotifier {
       );
       txHash = result['txHash'] as String;
       debugPrint('[polls] registered: tx $txHash (${result['timings']}, pxe ${result['pxe']})');
-      final remembered = await _polls.memory.read(poll.e3Id)
-        ..registrationTx = txHash
-        ..registeredAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      await _polls.memory.write(poll.e3Id, remembered);
+      await _polls.memory.update(poll.e3Id, (memory) {
+        memory
+          ..registrationTx = txHash
+          ..registeredAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      });
       _set(RegistrationStep.done, 'Registered on Aztec');
     } catch (cause) {
       _fail(cause);
@@ -402,6 +469,7 @@ class RegistrationSession extends ChangeNotifier {
 
   Future<void> cancel() async {
     _cancelled = true;
+    await _screen.release();
     await _passportEvents?.cancel();
     await _progress?.cancel();
     await _polls.engine.call('passport.cancel').catchError((Object _) => <String, dynamic>{});
@@ -410,6 +478,7 @@ class RegistrationSession extends ChangeNotifier {
   @override
   void dispose() {
     _cancelled = true;
+    unawaited(_screen.release());
     unawaited(_passportEvents?.cancel());
     unawaited(_progress?.cancel());
     super.dispose();
@@ -477,10 +546,10 @@ class CastSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  late final int _perfFrom = _polls.engine.perfLog.length;
+  late final int _perfFrom = _polls.engine.perfLog.total;
 
   /// Where the time went, from the engine's per-command tables since this session began.
-  String get perfText => _polls.engine.perfLog.skip(_perfFrom).join('\n');
+  String get perfText => _polls.engine.perfLog.since(_perfFrom).join('\n');
 
   /// The seconds each step took, as the panel shows them.
   String get stepsText {
@@ -492,25 +561,30 @@ class CastSession extends ChangeNotifier {
     ].join('\n');
   }
 
-  Future<void> run() => keepAwake(() async {
-        stopwatch.start();
-        _perfFrom;
-        final progress = _polls.engine.progress.listen((p) {
-          if (step == CastStep.transaction) _enter(CastStep.transaction, RegistrationSession._progressText(p));
-        });
-        try {
-          await _run();
-        } catch (cause) {
-          debugPrint('[polls] cast failed: $cause');
-          error = '$cause';
-          errorDetail = cause is EngineException ? cause.diagnostics : null;
-          errorReport = cause is EngineException ? cause.report : null;
-          notifyListeners();
-        } finally {
-          stopwatch.stop();
-          await progress.cancel();
-        }
-      });
+  /// Held from the start of the vote to the receipt of its transaction (or its failure, or the panel closing).
+  final _screen = ScreenHold();
+
+  Future<void> run() async {
+    stopwatch.start();
+    _perfFrom;
+    await _screen.acquire();
+    final progress = _polls.engine.progress.listen((p) {
+      if (step == CastStep.transaction) _enter(CastStep.transaction, RegistrationSession._progressText(p));
+    });
+    try {
+      await _run();
+    } catch (cause) {
+      debugPrint('[polls] cast failed: $cause');
+      error = '$cause';
+      errorDetail = cause is EngineException ? cause.diagnostics : null;
+      errorReport = cause is EngineException ? cause.report : null;
+      await _screen.release();
+      notifyListeners();
+    } finally {
+      stopwatch.stop();
+      await progress.cancel();
+    }
+  }
 
   /// Runs `body` and keeps how long it took under `name`, in [timings]: the check of the round is one step on screen and several calls here.
   Future<T> _timed<T>(String name, Future<T> Function() body) async {
@@ -644,8 +718,7 @@ class CastSession extends ChangeNotifier {
     _enter(CastStep.pass, 'Proving you hold a registered slot, without saying which');
     // The counter is consumed before staging: a refused or lost staging used its pass.
     final counter = memory.stagingUsed;
-    memory.stagingUsed = counter + 1;
-    await polls.memory.write(e3Id, memory);
+    await polls.memory.update(e3Id, (m) => m.stagingUsed = counter + 1);
     final staged = await polls.engine.call(
       'stage',
       {
@@ -700,60 +773,38 @@ class CastSession extends ChangeNotifier {
     debugPrint('[polls] cast tx $txHash (${result['timings']}, pxe ${result['pxe']})');
 
     // From here the slot's head is this ciphertext, whatever happens next.
-    final latest = await polls.memory.read(e3Id);
-    final prior = (tx: latest.voteTx, at: latest.votedAt, option: latest.option);
-    latest.ciphertexts[(attestation['encryptedVoteHash'] as String).toLowerCase()] = toHex(prepared.encryptedVote);
-    latest
-      ..voteTx = txHash
-      ..votedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000
-      ..option = option;
-    await polls.memory.write(e3Id, latest);
+    final sentTx = result['txHash'] as String;
+    await polls.memory.update(e3Id, (m) {
+      m.ciphertexts[(attestation['encryptedVoteHash'] as String).toLowerCase()] = toHex(prepared.encryptedVote);
+      m.recordVote(sentTx, DateTime.now().millisecondsSinceEpoch ~/ 1000, option);
+    });
     startedAt.putIfAbsent(CastStep.done, () => stopwatch.elapsed);
     step = CastStep.done;
     detail = 'The Aztec node accepted your ballot';
     notifyListeners();
-    unawaited(_confirm(result['txHash'] as String, prior));
+    unawaited(_watch(sentTx));
   }
 
   @override
   void dispose() {
     _disposed = true;
+    unawaited(_screen.release());
     super.dispose();
   }
 
-  /// Waits for the block that includes the transaction. A transaction the node dropped or that reverted did not count: the vote in memory
-  /// goes back to what it was, and the voter is told to vote again.
-  Future<void> _confirm(String hash, ({String? tx, int? at, int? option}) prior) async {
-    final polls = _polls;
+  /// Follows the ballot until a receipt settles it (see [AztecPolls.confirmVote]). A ballot that failed is already out of the phone's memory
+  /// as the current vote; the voter is told to vote again.
+  Future<void> _watch(String hash) async {
     final watch = Stopwatch()..start();
-    String? failure;
-    try {
-      final result = await polls.engine.call('confirm', {'txHash': hash, 'timeoutSec': 600}, const Duration(minutes: 11));
-      if (result['included'] == true) {
-        blockNumber = result['blockNumber'] as int?;
-      } else {
-        failure = '${result['error']}';
-      }
-    } catch (cause) {
-      // The engine itself was lost (app suspended, engine stopped): the transaction may still be fine, so this is not a failed vote.
-      debugPrint('[polls] confirming $hash did not finish: $cause');
-      timings['confirm'] = watch.elapsedMilliseconds;
-      return;
-    }
+    final result = await _polls.confirmVote(poll.e3Id, hash);
     timings['confirm'] = watch.elapsedMilliseconds;
-    if (failure == null) {
+    await _screen.release();
+    if (result.outcome == VoteOutcome.included) {
       confirmation = CastConfirmation.included;
+      blockNumber = result.blockNumber;
     } else {
       confirmation = CastConfirmation.failed;
-      final memory = await polls.memory.read(poll.e3Id);
-      if (memory.voteTx == hash) {
-        memory
-          ..voteTx = prior.tx
-          ..votedAt = prior.at
-          ..option = prior.option;
-        await polls.memory.write(poll.e3Id, memory);
-      }
-      error = 'Aztec did not include your ballot: $failure. Your vote was not counted. Vote again.';
+      error = 'Aztec did not include your ballot: ${result.reason}. Your vote was not counted. Vote again.';
     }
     debugPrint('[polls] cast tx $hash ${confirmation.name} in ${watch.elapsedMilliseconds} ms');
     if (!_disposed) notifyListeners();

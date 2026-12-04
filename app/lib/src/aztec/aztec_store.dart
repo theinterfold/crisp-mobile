@@ -65,10 +65,34 @@ class SlotKey {
   String get privateKeyHex => '0x${toHex(privateKey)}';
 }
 
+/// How a ballot the Aztec node accepted ended: `pending` until a receipt says otherwise.
+enum VoteOutcome { pending, included, failed }
+
+/// One ballot this phone sent, by its transaction hash. The outcome is kept per transaction, so ballots confirmed out of order never
+/// restore a failed one.
+class VoteRecord {
+  VoteRecord(this.tx, this.at, this.option, [this.outcome = VoteOutcome.pending]);
+
+  factory VoteRecord.fromJson(Map<String, dynamic> json) => VoteRecord(
+        json['tx'] as String,
+        json['at'] as int,
+        json['option'] as int,
+        VoteOutcome.values.byName(json['outcome'] as String? ?? 'pending'),
+      );
+
+  final String tx;
+  final int at;
+  final int option;
+  VoteOutcome outcome;
+
+  Map<String, dynamic> toJson() => {'tx': tx, 'at': at, 'option': option, 'outcome': outcome.name};
+}
+
 /// What this phone remembers about its part of a poll. Never the option chosen on a server: only here, so the app can say "you voted".
 class PollMemory {
-  PollMemory({this.registrationTx, this.registeredAt, this.voteTx, this.votedAt, this.option, this.stagingUsed = 0, Map<String, String>? ciphertexts})
-      : ciphertexts = ciphertexts ?? {};
+  PollMemory({this.registrationTx, this.registeredAt, this.voteTx, this.votedAt, this.option, this.stagingUsed = 0, Map<String, String>? ciphertexts, List<VoteRecord>? votes})
+      : ciphertexts = ciphertexts ?? {},
+        votes = votes ?? [];
 
   factory PollMemory.fromJson(Map<String, dynamic> json) => PollMemory(
         registrationTx: json['registration_tx'] as String?,
@@ -78,13 +102,43 @@ class PollMemory {
         option: json['option'] as int?,
         stagingUsed: json['staging_used'] as int? ?? 0,
         ciphertexts: (json['ciphertexts'] as Map<String, dynamic>? ?? {}).cast<String, String>(),
+        votes: [for (final vote in (json['votes'] as List<dynamic>? ?? const [])) VoteRecord.fromJson(vote as Map<String, dynamic>)],
       );
 
   String? registrationTx;
   int? registeredAt;
+  /// The current vote: the latest ballot whose outcome is not `failed`.
   String? voteTx;
   int? votedAt;
   int? option;
+
+  /// Every ballot sent, oldest first, each with its own outcome.
+  final List<VoteRecord> votes;
+
+  /// Ballots the node accepted and no receipt has settled yet.
+  List<VoteRecord> get pendingVotes => [for (final vote in votes) if (vote.outcome == VoteOutcome.pending) vote];
+
+  /// Notes a ballot the node accepted, and makes it the current vote. A vote from before the records (a bare `voteTx`) becomes the first one.
+  void recordVote(String tx, int at, int chosen) {
+    final earlier = voteTx;
+    if (earlier != null && !votes.any((vote) => vote.tx == earlier)) votes.add(VoteRecord(earlier, votedAt ?? at, option ?? chosen, VoteOutcome.included));
+    votes.add(VoteRecord(tx, at, chosen));
+    voteTx = tx;
+    votedAt = at;
+    option = chosen;
+  }
+
+  /// Settles one ballot. A failed one is never the current vote again: the current vote becomes the latest ballot that did not fail, or none.
+  void settleVote(String tx, VoteOutcome outcome) {
+    for (final vote in votes) {
+      if (vote.tx == tx) vote.outcome = outcome;
+    }
+    final current = votes.lastWhere((vote) => vote.outcome != VoteOutcome.failed, orElse: () => VoteRecord('', 0, 0, VoteOutcome.failed));
+    final none = current.outcome == VoteOutcome.failed;
+    voteTx = none ? null : current.tx;
+    votedAt = none ? null : current.at;
+    option = none ? null : current.option;
+  }
 
   /// Staging passes this phone has taken for the poll. Each pass is accepted once by the server under its counter, so the counter is
   /// consumed before staging: a refused or lost staging used its counter.
@@ -101,6 +155,7 @@ class PollMemory {
         'option': option,
         'staging_used': stagingUsed,
         'ciphertexts': ciphertexts,
+        'votes': [for (final vote in votes) vote.toJson()],
       };
 }
 
@@ -117,14 +172,27 @@ class PollMemoryStore {
     return jsonDecode(await file.readAsString()) as Map<String, dynamic>;
   }
 
-  Future<PollMemory> read(BigInt e3Id) async {
-    final json = (await _readAll())['$e3Id'];
-    return json == null ? PollMemory() : PollMemory.fromJson(json as Map<String, dynamic>);
-  }
+  Future<PollMemory> read(BigInt e3Id) => _queued(() async {
+        final json = (await _readAll())['$e3Id'];
+        return json == null ? PollMemory() : PollMemory.fromJson(json as Map<String, dynamic>);
+      });
 
-  Future<void> write(BigInt e3Id, PollMemory memory) async {
-    final all = await _readAll();
-    all['$e3Id'] = memory.toJson();
-    await (await _file()).writeAsString(jsonEncode(all), flush: true);
+  /// Reads the poll's memory, lets [change] edit it and writes it back, one at a time: confirmations of several ballots and a new vote
+  /// each change the same file.
+  Future<void> update(BigInt e3Id, void Function(PollMemory memory) change) => _queued<void>(() async {
+        final all = await _readAll();
+        final json = all['$e3Id'];
+        final memory = json == null ? PollMemory() : PollMemory.fromJson(json as Map<String, dynamic>);
+        change(memory);
+        all['$e3Id'] = memory.toJson();
+        await (await _file()).writeAsString(jsonEncode(all), flush: true);
+      });
+
+  Future<void> _tail = Future.value();
+
+  Future<T> _queued<T>(Future<T> Function() job) {
+    final done = _tail.then((_) => job());
+    _tail = done.then((_) {}, onError: (Object _) {});
+    return done;
   }
 }

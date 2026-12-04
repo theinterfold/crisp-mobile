@@ -61,7 +61,7 @@ export function recordRetry(error: string) {
 
 /** Starts the event loop lag sampler once per worker. */
 const SAMPLE_MS = 100
-export function startLagSampler() {
+export function startLagSampler(onStall?: (lateMs: number) => void) {
   const shared = globalThis as unknown as { crispLagSampler?: boolean }
   if (shared.crispLagSampler) return
   shared.crispLagSampler = true
@@ -74,6 +74,7 @@ export function startLagSampler() {
     const lag = current().lag
     lag.maxMs = Math.max(lag.maxMs, late)
     if (late >= 250) lag.stalls++
+    if (late >= 1000) onStall?.(late)
   }, SAMPLE_MS)
 }
 
