@@ -7,11 +7,15 @@ plugins {
 }
 
 // Release signing: android/key.properties (gitignored) with storeFile, storePassword, keyAlias and
-// keyPassword. Without it, release builds are signed with the debug key so local builds still work.
+// keyPassword. Without the file, release builds are signed with the debug key so local builds still
+// work. With an incomplete file, release builds fail (checkReleaseSigning) instead of falling back.
+val keyPropertiesFile = rootProject.file("key.properties")
 val keyProperties = Properties().apply {
-    val file = rootProject.file("key.properties")
-    if (file.exists()) file.inputStream().use { load(it) }
+    if (keyPropertiesFile.exists()) keyPropertiesFile.inputStream().use { load(it) }
 }
+val keyPropertyNames = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+val missingKeyProperties = keyPropertyNames.filter { keyProperties.getProperty(it).isNullOrBlank() }
+val releaseKeyStore = keyProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { file(it) }
 
 android {
     namespace = "com.theinterfold.crisp"
@@ -37,8 +41,8 @@ android {
 
     signingConfigs {
         create("release") {
-            if (keyProperties.isNotEmpty()) {
-                storeFile = file(keyProperties.getProperty("storeFile"))
+            if (missingKeyProperties.isEmpty() && releaseKeyStore?.exists() == true) {
+                storeFile = releaseKeyStore
                 storePassword = keyProperties.getProperty("storePassword")
                 keyAlias = keyProperties.getProperty("keyAlias")
                 keyPassword = keyProperties.getProperty("keyPassword")
@@ -49,11 +53,26 @@ android {
     buildTypes {
         release {
             signingConfig = signingConfigs.getByName(
-                if (keyProperties.isNotEmpty()) "release" else "debug"
+                if (keyPropertiesFile.exists()) "release" else "debug"
             )
         }
     }
 }
+
+val checkReleaseSigning by tasks.registering {
+    doLast {
+        if (keyPropertiesFile.exists()) {
+            check(missingKeyProperties.isEmpty()) {
+                "android/key.properties is missing: ${missingKeyProperties.joinToString()}"
+            }
+            check(releaseKeyStore?.exists() == true) {
+                "android/key.properties: storeFile does not exist: ${keyProperties.getProperty("storeFile")}"
+            }
+        }
+    }
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(checkReleaseSigning) }
 
 kotlin {
     compilerOptions {
