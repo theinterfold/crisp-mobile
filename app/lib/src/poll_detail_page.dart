@@ -127,6 +127,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     setState(() {});
     final registration = _registration;
     if (registration != null && registration.step == RegistrationStep.done) unawaited(_load());
+    // A ballot the node did not include was taken back from the phone's memory.
+    if (_cast?.confirmation == CastConfirmation.failed) unawaited(_load());
   }
 
   @override
@@ -400,7 +402,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     final title = failed
         ? 'Vote stopped'
         : done
-            ? 'Vote cast'
+            ? (s.confirmation == CastConfirmation.included ? 'Vote cast' : 'Vote sent')
             : 'Voting on your phone';
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -416,7 +418,9 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         else
           Text(
             done
-                ? 'Your encrypted ballot is on Aztec. Nobody can see your choice.'
+                ? (s.confirmation == CastConfirmation.included
+                    ? 'Your encrypted ballot is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. Nobody can see your choice.'
+                    : 'The Aztec node accepted your encrypted ballot. Waiting for the block that includes it. Nobody can see your choice.')
                 : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. Keep the app open.',
             style: AppText.bodyMuted,
           ),

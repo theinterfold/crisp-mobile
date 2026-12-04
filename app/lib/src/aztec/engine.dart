@@ -221,6 +221,8 @@ class AztecEngine with WidgetsBindingObserver {
       final sync = p['sync'] as Map<String, dynamic>;
       final anchor = p['anchor'] as Map<String, dynamic>;
       final acvm = p['acvm'] as Map<String, dynamic>;
+      final retries = p['retries'] as Map<String, dynamic>?;
+      final lag = p['lag'] as Map<String, dynamic>?;
       final wall = p['wallMs'] as num;
       if (wall < 500 && rpc['calls'] == 0 && sync['n'] == 0 && acvm['runs'] == 0) continue;
       final parts = <String>[
@@ -230,8 +232,28 @@ class AztecEngine with WidgetsBindingObserver {
         if ((anchor['n'] as num) > 0) 'anchor ${anchor['n']}x ${sec(anchor['ms'] as num)} s',
         if ((acvm['runs'] as num) > 0)
           'acvm ${acvm['runs']} runs: compute ${sec(acvm['cpuMs'] as num)} s + oracles ${sec(acvm['oracleMs'] as num)} s, up to ${acvm['maxConcurrent']} at once',
+        if (retries != null && (retries['n'] as num) > 0) 'node retries ${retries['n']} (first: ${retries['first']})',
+        // The worker's event loop: a timer that fires seconds late means the worker (or the WebView) was stalled, not the network.
+        if (lag != null && (lag['maxMs'] as num) >= 250) 'worker stalled up to ${sec(lag['maxMs'] as num)} s (${lag['stalls']} times over 0.25 s)',
       ];
       lines.add('  ${p['phase']}: ${parts.join(' · ')}');
+    }
+    final result = message['result'];
+    if (result is Map<String, dynamic>) {
+      // What the native prover did (calls, total and longest call per bbapi command) and what the PXE reported of itself.
+      final bb = result['bbCalls'];
+      if (bb is Map && bb.isNotEmpty) {
+        final calls = bb.entries.cast<MapEntry<String, dynamic>>().where((e) => ((e.value as Map)['ms'] as num) >= 200).toList()
+          ..sort((a, b) => ((b.value as Map)['ms'] as num).compareTo((a.value as Map)['ms'] as num));
+        lines.add('  native prover: ${calls.map((e) => '${e.key} ${(e.value as Map)['n']}x ${sec((e.value as Map)['ms'] as num)} s (longest ${sec((e.value as Map)['max'] as num)} s)').join(', ')}');
+      }
+      final pxe = result['pxe'];
+      if (pxe is Map) {
+        String list(Object? ms) => ((ms as List<dynamic>?) ?? const []).map((v) => sec(v as num)).join('/');
+        lines.add('  pxe: simulation ${list(pxe['simulateMs'])} s · kernel witnesses ${list(pxe['witnessMs'])} s · ClientIVC ${list(pxe['chonkMs'])} s');
+      }
+      final inner = result['timings'];
+      if (inner is Map) lines.add('  command timings: ${inner.entries.map((e) => '${e.key} ${sec(e.value as num)} s').join(', ')}');
     }
     perfLog.add(lines.join('\n'));
     if (perfLog.length > 40) perfLog.removeAt(0);
@@ -344,6 +366,9 @@ class AztecEngine with WidgetsBindingObserver {
   /// bridge to replay what the ZKPassport app sent meanwhile. The old sockets are dropped without waiting for their close handshake.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // A phone that locks its screen suspends the app and its WebView: the log says when that happened to a run.
+    perfLog.add('app ${state.name} at ${DateTime.now().toIso8601String().substring(11, 19)}');
+    if (perfLog.length > 40) perfLog.removeAt(0);
     if (state != AppLifecycleState.resumed) {
       _wasBackgrounded = true;
       return;

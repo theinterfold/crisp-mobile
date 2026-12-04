@@ -47,7 +47,11 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   `@crisp-e3/sdk`, `register`) during `connect`, and records `command … started/done` and `stage:` / `cast:` steps in its trace.
 - Timings: every engine command returns where its time went, per phase (`web/src/perf.ts`): wall time, Aztec node calls by method, the
   PXE's sync and anchor block reads, and the ACVM's witness generation split into compute and waits for its oracle callbacks. The vote
-  and registration panels have a "Copy timings" button with that and the per-call timings of the vote's check step.
+  and registration panels have a "Copy timings" button with that and the per-call timings of the vote's check step. Each phase also
+  reports node requests that failed and were sent again, the longest time the worker's event loop was stalled (a 100 ms timer that fires
+  seconds late: a suspended WebView or a synchronous job, not a slow network), and each command lists the native prover's calls (per
+  `bbapi` command: count, total, longest), the PXE's own simulation, witness and ClientIVC times, and when the app went to the
+  background or came back (a locked screen suspends the app and its WebView).
 - The native prover patch (`Barretenberg.new`, `web/src/native-bb.ts`) runs when that module loads, in every evaluation of the worker: in
   WKWebView the worker's entry chunk is evaluated twice (the dynamic chunks import it again), and the PXE's prover uses the second copy,
   which an install in `start()` left unpatched. That copy proved in WASM inside the WebView, with bb.js's IndexedDB SRS cache; the
@@ -124,7 +128,27 @@ tested: it needs a passport.
    (115 and 410) before it sends anything.
 3. The worker builds the staging pass (native proof), stages the ciphertext with the server and
    verifies the attestation.
-4. The worker sends `cast`. The PXE runs it and native Barretenberg makes the ClientIVC proof.
+4. The worker sends `cast`. The PXE runs it and native Barretenberg makes the ClientIVC proof. The vote is shown as sent when the
+   node accepts the transaction; the app then waits in the background for the block that includes it (`confirm`). If the node
+   drops the transaction or it reverts, the vote in the phone's memory goes back to what it was and the voter is asked to vote again.
+
+### Where the time of a vote goes
+
+- The screen stays on while a vote or a registration runs (`keepAwake`, `wakelock_plus`). A phone that locks its screen suspends the
+  app, and the WebView with it. A vote on an iPhone took 6 minutes with stalls of about 30 s each: the CRISP server answered the
+  staging request in 0.4 s (its Caddy log), yet the phone saw the answer 29.6 s later; three node calls that ran at once (a public data
+  witness, a private logs read, the public simulation) each took 29 s while the other calls of the same kinds took 0.2 s. The
+  lifecycle and event-loop lines of "Copy timings" show whether that is the cause.
+- `EmbeddedWallet.sendTx` simulates the whole transaction before it proves it (the private execution once more, and the public part on
+  the node) only to estimate gas and to collect authwit requests. `sendWithoutPreSimulation` (`web/src/worker.ts`) calls the
+  parent's `BaseWallet.sendTx`, which declares the network's per-tx gas limit; the fee is charged for the gas used. The price is that a
+  call that reverts in its public part is reported by the receipt and not before the proof.
+- The node client retried a failed request silently after 1, 2 and 3 s; the engine's `nodeFetch` retries after 0.5, 1 and 2 s and
+  counts each retry. The node's `getContract` answers are kept for the session (the PXE asked for the same few instances again).
+- `cast` returns when the node accepts the transaction (`sendTx`); waiting for the block (3 to 9 s on the simulator) moved to `confirm`.
+- Measured on the simulator (empty transaction, same code, `emptyTransaction` with and without `preSimulate`): 8.0, 9.0 and 9.4 s
+  without the pre-simulation against 8.5, 10.9 and 16.3 s with it. The ballot's own transaction (larger private execution, two
+  proofs verified in the circuit) cannot be run on the simulator without a registered slot.
 
 The phone keeps each ciphertext it staged, so a re-vote extends the slot head at once.
 The staging counter is used before staging, as in the web app.

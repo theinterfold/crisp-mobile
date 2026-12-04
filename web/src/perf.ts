@@ -16,6 +16,11 @@ type Phase = {
   sync: Count
   anchor: Count
   acvm: { runs: number; wallMs: number; oracleMs: number; maxConcurrent: number }
+  /** Node requests that failed and were sent again (see worker.ts `nodeFetch`), with the first error. */
+  retries: { n: number; first?: string }
+  /** The worker's event loop: the longest time a 100 ms timer fired late, and the total lateness over 250 ms. A phone that stalls here (a
+   * synchronous job, a suspended WebView) makes every network answer look slow. */
+  lag: { maxMs: number; stalls: number }
 }
 
 const shared = globalThis as unknown as { crispPerf?: { phases: Phase[]; active: number } }
@@ -29,6 +34,8 @@ const blank = (label: string): Phase => ({
   sync: { n: 0, ms: 0 },
   anchor: { n: 0, ms: 0 },
   acvm: { runs: 0, wallMs: 0, oracleMs: 0, maxConcurrent: 0 },
+  retries: { n: 0 },
+  lag: { maxMs: 0, stalls: 0 },
 })
 
 const current = (): Phase => state.phases.at(-1) ?? (state.phases.push(blank('start')), state.phases.at(-1)!)
@@ -46,6 +53,30 @@ export function recordRpc(method: string, ms: number) {
   entry.n++
   entry.ms += ms
 }
+export function recordRetry(error: string) {
+  const retries = current().retries
+  retries.n++
+  retries.first ??= error.slice(0, 160)
+}
+
+/** Starts the event loop lag sampler once per worker. */
+const SAMPLE_MS = 100
+export function startLagSampler() {
+  const shared = globalThis as unknown as { crispLagSampler?: boolean }
+  if (shared.crispLagSampler) return
+  shared.crispLagSampler = true
+  let expected = performance.now() + SAMPLE_MS
+  setInterval(() => {
+    const now = performance.now()
+    const late = now - expected
+    expected = now + SAMPLE_MS
+    if (late < 50) return
+    const lag = current().lag
+    lag.maxMs = Math.max(lag.maxMs, late)
+    if (late >= 250) lag.stalls++
+  }, SAMPLE_MS)
+}
+
 export function recordSync(kind: 'sync' | 'anchor', ms: number) {
   const entry = current()[kind]
   entry.n++
@@ -78,6 +109,8 @@ export function perfSince(from: number) {
       rpc: { calls: rpcAll.reduce((sum, [, c]) => sum + c.n, 0), ms: Math.round(rpcMs), top: rpcAll.sort((a, b) => b[1].ms - a[1].ms).slice(0, 4).map(([m, c]) => `${m} ${c.n}x ${Math.round(c.ms)}ms`) },
       sync: { n: p.sync.n, ms: Math.round(p.sync.ms) },
       anchor: { n: p.anchor.n, ms: Math.round(p.anchor.ms) },
+      retries: p.retries,
+      lag: { maxMs: Math.round(p.lag.maxMs), stalls: p.lag.stalls },
       acvm: { runs: p.acvm.runs, wallMs: Math.round(p.acvm.wallMs), oracleMs: Math.round(p.acvm.oracleMs), cpuMs: Math.round(p.acvm.wallMs - p.acvm.oracleMs), maxConcurrent: p.acvm.maxConcurrent },
     }
   })
