@@ -152,6 +152,7 @@ class AztecEngine with WidgetsBindingObserver {
 
   /// Runs a command of the page (`l1.*`, `passport.*`, `env`) or of the Aztec worker and returns its JSON result.
   Future<Object?> callRaw(String cmd, [Map<String, dynamic> args = const {}, Duration timeout = const Duration(minutes: 5)]) async {
+    if (_wasBackgrounded) await _checkServer();
     final web = controller.value;
     if (web == null) throw StateError('The engine is not started.');
     // Commands of the worker wait until its module is loaded; the page answers its own at once.
@@ -294,11 +295,28 @@ class AztecEngine with WidgetsBindingObserver {
     }
   }
 
+  var _wasBackgrounded = false;
+
+  /// After the app was in the background, the loopback server may be dead (see [LoopbackServer.ensureListening]): bind it again before
+  /// the next command, since a chunk the page has not loaded yet comes from it.
+  Future<void> _checkServer() async {
+    _wasBackgrounded = false;
+    try {
+      await _server?.ensureListening();
+    } catch (error) {
+      debugPrint('[engine] $error');
+    }
+  }
+
   /// A phone that was in the background has stale sockets: the page is told they closed, so its bridge reconnects at once and asks the
   /// bridge to replay what the ZKPassport app sent meanwhile. The old sockets are dropped without waiting for their close handshake.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) return;
+    if (state != AppLifecycleState.resumed) {
+      _wasBackgrounded = true;
+      return;
+    }
+    unawaited(_checkServer());
     for (final id in _sockets.keys.toList()) {
       final socket = _sockets.remove(id)!;
       _toPage({'type': 'ws', 'op': 'close', 'id': id, 'code': 1006, 'reason': 'app resumed', 'wasClean': false});
