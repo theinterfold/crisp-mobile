@@ -45,6 +45,9 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   resume, and before the next command, the app asks the server's `/__health` and, if it does not answer, binds it again on the same port
   (the origin, and with it the PXE store, belong to it). The worker also imports everything a later command needs (`@crisp-e3/aztec`,
   `@crisp-e3/sdk`, `register`) during `connect`, and records `command … started/done` and `stage:` / `cast:` steps in its trace.
+- Timings: every engine command returns where its time went, per phase (`web/src/perf.ts`): wall time, Aztec node calls by method, the
+  PXE's sync and anchor block reads, and the ACVM's witness generation split into compute and waits for its oracle callbacks. The vote
+  and registration panels have a "Copy timings" button with that and the per-call timings of the vote's check step.
 - The native prover patch (`Barretenberg.new`, `web/src/native-bb.ts`) runs when that module loads, in every evaluation of the worker: in
   WKWebView the worker's entry chunk is evaluated twice (the dynamic chunks import it again), and the PXE's prover uses the second copy,
   which an install in `start()` left unpatched. That copy proved in WASM inside the WebView, with bb.js's IndexedDB SRS cache; the

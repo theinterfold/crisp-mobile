@@ -11,6 +11,7 @@ import type { CrispAztec } from '@crisp-e3/aztec/passport'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
+import { perfMark, perfSince, recordRpc, recordSync } from './perf'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -61,7 +62,27 @@ type Config = { nodeUrl: string; aztecContract: Hex; interfold: Address }
 let config: Config | undefined
 let nodePromise: Promise<any> | undefined
 
-const getNode = () => (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) => createAztecNodeClient(config!.nodeUrl)))
+/** Every call to the Aztec node by method, with its wall time, attributed to the phase of the command (perf.ts). */
+function timeNodeCalls<T extends object>(node: T): T {
+  return new Proxy(node, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver)
+      if (typeof value !== 'function' || typeof property !== 'string') return value
+      return (...args: unknown[]) => {
+        const started = performance.now()
+        const result = value.apply(target, args)
+        if (result && typeof (result as Promise<unknown>).then === 'function') {
+          const done = () => recordRpc(property, performance.now() - started)
+          ;(result as Promise<unknown>).then(done, done)
+        }
+        return result
+      }
+    },
+  })
+}
+
+const getNode = () =>
+  (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) => timeNodeCalls(createAztecNodeClient(config!.nodeUrl))))
 
 async function init(args: Json): Promise<Json> {
   config = { nodeUrl: args.nodeUrl, aztecContract: args.aztecContract, interfold: args.interfold }
@@ -143,10 +164,13 @@ function nameNonErrorRejections(wallet: any) {
     const original = owner[method].bind(owner)
     owner[method] = async (...args: unknown[]) => {
       mark(`pxe ${stage}`)
+      const started = performance.now()
       try {
         return await original(...args)
       } catch (error) {
         throw asError(error, stage)
+      } finally {
+        recordSync(stage === 'sync with the node' ? 'sync' : 'anchor', performance.now() - started)
       }
     }
   }
@@ -497,6 +521,7 @@ function start() {
   self.onmessage = async (event: MessageEvent<{ id: number; cmd: string; args?: Json }>) => {
     const { id, cmd, args } = event.data
     const t0 = performance.now()
+    const perfFrom = perfMark()
     // The trace says which command a failure belongs to; the poll refresh would only crowd it.
     if (cmd !== 'roundLogs') mark(`command ${cmd} started`)
     try {
@@ -504,7 +529,7 @@ function start() {
       if (!fn) throw new Error(`unknown command ${cmd}`)
       const result = await fn(args ?? {})
       if (cmd !== 'roundLogs') mark(`command ${cmd} done in ${Math.round(performance.now() - t0)} ms`)
-      post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result })
+      post({ type: 'result', id, cmd, ok: true, wallMs: Math.round(performance.now() - t0), result, perf: cmd === 'roundLogs' ? undefined : perfSince(perfFrom) })
     } catch (error: any) {
       post({
         type: 'result',
@@ -516,6 +541,7 @@ function start() {
         stack: String(error?.stack ?? ''),
         errorName: error instanceof Error ? error.name : `non-Error ${describeThrown(error)}`,
         steps: recentSteps(),
+        perf: perfSince(perfFrom),
       })
     }
   }

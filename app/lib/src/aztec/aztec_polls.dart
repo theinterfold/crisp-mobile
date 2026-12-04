@@ -268,8 +268,14 @@ class RegistrationSession extends ChangeNotifier {
     _set(RegistrationStep.failed, 'Registration stopped');
   }
 
+  late final int _perfFrom = _polls.engine.perfLog.length;
+
+  /// Where the time went, from the engine's per-command tables since this session began.
+  String get perfText => _polls.engine.perfLog.skip(_perfFrom).join('\n');
+
   Future<void> run() async {
     stopwatch.start();
+    _perfFrom;
     try {
       await _run();
     } catch (cause) {
@@ -449,8 +455,24 @@ class CastSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  late final int _perfFrom = _polls.engine.perfLog.length;
+
+  /// Where the time went, from the engine's per-command tables since this session began.
+  String get perfText => _polls.engine.perfLog.skip(_perfFrom).join('\n');
+
+  /// The seconds each step took, as the panel shows them.
+  String get stepsText {
+    final begun = CastStep.values.where(startedAt.containsKey).toList();
+    return [
+      for (var i = 0; i < begun.length; i++)
+        '${castStepLabels[begun[i]]}: ${(((i + 1 < begun.length ? startedAt[begun[i + 1]]! : stopwatch.elapsed) - startedAt[begun[i]]!).inMilliseconds / 1000).toStringAsFixed(1)} s',
+      ...timings.entries.map((e) => '  ${e.key}: ${(e.value / 1000).toStringAsFixed(1)} s'),
+    ].join('\n');
+  }
+
   Future<void> run() async {
     stopwatch.start();
+    _perfFrom;
     final progress = _polls.engine.progress.listen((p) {
       if (step == CastStep.transaction) _enter(CastStep.transaction, RegistrationSession._progressText(p));
     });
@@ -468,6 +490,16 @@ class CastSession extends ChangeNotifier {
     }
   }
 
+  /// Runs `body` and keeps how long it took under `name`, in [timings]: the check of the round is one step on screen and several calls here.
+  Future<T> _timed<T>(String name, Future<T> Function() body) async {
+    final watch = Stopwatch()..start();
+    try {
+      return await body();
+    } finally {
+      timings[name] = watch.elapsedMilliseconds;
+    }
+  }
+
   static BigInt _field(String hexField) => BigInt.parse(hexField.startsWith('0x') ? hexField.substring(2) : hexField, radix: 16);
 
   Future<void> _run() async {
@@ -479,7 +511,7 @@ class CastSession extends ChangeNotifier {
     }
     final key = await polls.secrets.slotKey(e3Id);
     if (key == null) throw PollBlocked('This phone does not hold the key of a slot registered for this poll, so it cannot sign a ballot.');
-    final status = await polls.roundStatus(poll);
+    final status = await _timed('round logs from Aztec', () => polls.roundStatus(poll));
     if (!status.opened) throw PollBlocked('The round is not open on Aztec yet.');
     final committee = status.committeeKey;
     if (!status.keyPublished || committee == null) throw PollBlocked('The committee key has not reached Aztec yet.');
@@ -487,7 +519,7 @@ class CastSession extends ChangeNotifier {
       throw PollBlocked('The committee key on Aztec is not the one Interfold published for this poll.');
     }
     if (!status.isRegistered(key.address)) throw PollBlocked("This phone's slot is not registered for this poll yet.");
-    final wiring = await polls.serverWiring();
+    final wiring = await _timed('server wiring', () => polls.serverWiring());
     final memory = await polls.memory.read(e3Id);
     if (memory.stagingUsed >= wiring.stagingMaxRequests) {
       throw PollBlocked('This slot has used all ${wiring.stagingMaxRequests} ballots and masks the CRISP server accepts from one voter in a poll.');
@@ -495,16 +527,16 @@ class CastSession extends ChangeNotifier {
 
     // The committee key from the server, accepted only if it matches the on-chain commitment: encrypting to another key would let its
     // supplier read the ballot.
-    final publicKey = await polls.server.committeeKey(e3Id);
+    final publicKey = await _timed('committee key from the server', () => polls.server.committeeKey(e3Id));
     if (publicKey == null) throw PollBlocked('The server has no committee key for this round yet.');
     const preset = Preset.insecure64;
-    final commitment = await committeeKeyCommitment(preset: preset, publicKey: publicKey);
+    final commitment = await _timed('committee key commitment', () => committeeKeyCommitment(preset: preset, publicKey: publicKey));
     if (BigInt.parse(commitment) != BigInt.parse(poll.committeeKeyCommitment)) {
       throw PollBlocked("The committee key the server returned does not match the poll's on-chain commitment. Not voting.");
     }
 
-    await polls.connect(onStep: (s) => _enter(CastStep.check, s.text, since: s.since));
-    final onChain = await polls.engine.call('roundOnChain', {'e3Id': e3Id.toString(), 'slot': key.address}, const Duration(minutes: 3));
+    await _timed('engine connect', () => polls.connect(onStep: (s) => _enter(CastStep.check, s.text, since: s.since)));
+    final onChain = await _timed('round and slot on Aztec', () => polls.engine.call('roundOnChain', {'e3Id': e3Id.toString(), 'slot': key.address}, const Duration(minutes: 3)));
     final round = onChain['round'] as Map<String, dynamic>?;
     if (round == null) throw PollBlocked('The round is not open on Aztec yet.');
     if (onChain['slotRegistered'] != true) throw PollBlocked("This phone's slot is not registered for this poll yet.");
@@ -512,7 +544,7 @@ class CastSession extends ChangeNotifier {
 
     // The head of the slot: the end of its chain of committed inputs. A new input has to name it as its parent or the tally drops it, so
     // a head that cannot be resolved is an error, never an empty slot.
-    final headInfo = (await polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': key.address}))['head'] as Map<String, dynamic>?;
+    final headInfo = (await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': key.address})))['head'] as Map<String, dynamic>?;
     SlotHead? head;
     if (headInfo != null) {
       final wanted = (headInfo['encryptedVoteHash'] as String).toLowerCase();
