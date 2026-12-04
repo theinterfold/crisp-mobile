@@ -37,7 +37,10 @@ class _PollsPageState extends State<PollsPage> {
   void initState() {
     super.initState();
     unawaited(_load());
-    _refresh = Timer.periodic(const Duration(seconds: 30), (_) => _load());
+    // Not while another page covers the list: each refresh is a burst of engine calls.
+    _refresh = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent != false) unawaited(_load());
+    });
   }
 
   @override
