@@ -1,0 +1,376 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// What the phone was doing when the app was stopped, so that the next start picks the action up where it stopped instead of from zero.
+///
+/// An action (a vote, a mask, a registration, the diagnostic transaction) is a chain of steps that each cost minutes or something that
+/// cannot be redone (a staging pass is spent once per ballot). Each step that finishes is written down here before the next begins:
+///
+/// ```text
+/// vote / mask   started ─► proved ─► staging ─► staged ─► txProven ─► sent ─► (receipt) ─► forgotten
+///                          proofs    pass #n    attestation  tx + hash     node accepted
+/// registration  started ─► proved ─► txProven ─► sent ─► (receipt) ─► forgotten
+///                          ZKPassport proof
+/// ```
+///
+/// What is public (a ciphertext, an attestation, a transaction and its hash) is kept in [PendingActionStore]. What must stay secret (the
+/// option voted for, the ballot's proofs before the transaction is sent, the ZKPassport proof) is kept in the platform keystore
+/// ([PendingSecrets]). Both are deleted once the transaction's receipt says included or failed.
+enum PendingKind { vote, mask, registration, diagnostic }
+
+enum PendingPhase {
+  /// Nothing durable yet.
+  started,
+
+  /// Cast: the ballot's proofs are made and kept. Registration: the ZKPassport proof arrived and is kept.
+  proved,
+
+  /// Cast: the staging pass [PendingAction.stagingCounter] is spent (or being spent) for this ballot.
+  staging,
+
+  /// Cast: the server's attestation of the ciphertext is kept.
+  staged,
+
+  /// The Aztec transaction is proven and kept with its hash, before it is sent.
+  txProven,
+
+  /// The node accepted the transaction ([PendingAction.txHash]); only its receipt is awaited.
+  sent,
+}
+
+/// What a start of the app does next with an unfinished cast.
+enum CastResume {
+  /// Nothing durable to continue from: encrypt and prove again (no staging pass was spent).
+  fresh,
+
+  /// The proofs are kept and no pass was spent: stage with the next counter.
+  stage,
+
+  /// A pass was spent for this ballot and its attestation is missing or about to expire: stage again with the same counter, never a new one.
+  restage,
+
+  /// The attestation is kept and valid: make the Aztec transaction from the kept proofs.
+  cast,
+
+  /// The Aztec transaction was proven: send it again if the node does not know it and it is still valid, otherwise prove it again.
+  sendProven,
+
+  /// The node accepted the transaction: only wait for its receipt.
+  confirm,
+}
+
+/// How long before its expiry an attestation is treated as expired: the transaction still has to be proven and included.
+const attestationMargin = Duration(minutes: 10);
+
+class PendingAction {
+  PendingAction({
+    required this.kind,
+    required this.key,
+    this.phase = PendingPhase.started,
+    int? startedAt,
+    this.slot,
+    this.ciphertext,
+    this.ctCommitment,
+    this.parentIndexPlusOne,
+    this.stagingCounter,
+    this.attestation,
+    this.txHash,
+    this.txExpiresAt,
+    this.proofReceivedAt,
+  }) : startedAt = startedAt ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  factory PendingAction.fromJson(Map<String, dynamic> json) => PendingAction(
+        kind: PendingKind.values.byName(json['kind'] as String),
+        key: json['key'] as String,
+        phase: PendingPhase.values.byName(json['phase'] as String),
+        startedAt: json['started_at'] as int?,
+        slot: json['slot'] as String?,
+        ciphertext: json['ciphertext'] as String?,
+        ctCommitment: json['ct_commitment'] as String?,
+        parentIndexPlusOne: json['parent_index_plus_one'] as int?,
+        stagingCounter: json['staging_counter'] as int?,
+        attestation: (json['attestation'] as Map<String, dynamic>?),
+        txHash: json['tx_hash'] as String?,
+        txExpiresAt: json['tx_expires_at'] as int?,
+        proofReceivedAt: json['proof_received_at'] as int?,
+      );
+
+  final PendingKind kind;
+
+  /// The poll's e3 id, or `diagnostic`: one unfinished action per key.
+  final String key;
+  PendingPhase phase;
+
+  /// Unix seconds.
+  final int startedAt;
+
+  /// Cast: the slot written (the phone's own for a vote, the masked registrant's for a mask), the ciphertext (`0x` hex) and its commitment,
+  /// and the parent the ballot names. All of it is public once the ballot is sent.
+  String? slot;
+  String? ciphertext;
+  String? ctCommitment;
+  int? parentIndexPlusOne;
+
+  /// Cast: the staging pass counter this ballot spent. Set before staging begins, so a restart reuses it and never spends another.
+  int? stagingCounter;
+
+  /// Cast: the server's attestation, as the engine returned it (`inputId`, `encryptedVoteHash`, `expiresAt`, `signature`, `signer`).
+  Map<String, dynamic>? attestation;
+
+  /// The proven transaction's hash and its include-by time (unix seconds), written before the transaction is sent.
+  String? txHash;
+  int? txExpiresAt;
+
+  /// Registration: when the ZKPassport proof arrived (unix seconds).
+  int? proofReceivedAt;
+
+  bool get isCast => kind == PendingKind.vote || kind == PendingKind.mask;
+
+  /// The attestation's expiry, unix seconds.
+  int? get attestationExpiresAt {
+    final value = attestation?['expiresAt'];
+    return value == null ? null : int.tryParse('$value');
+  }
+
+  /// Where an unfinished cast continues. [nowSeconds] is unix seconds.
+  CastResume castResume(int nowSeconds) {
+    switch (phase) {
+      case PendingPhase.started:
+        return CastResume.fresh;
+      case PendingPhase.proved:
+        return CastResume.stage;
+      case PendingPhase.staging:
+        return CastResume.restage;
+      case PendingPhase.staged:
+        final expires = attestationExpiresAt;
+        if (attestation == null || expires == null || expires - nowSeconds < attestationMargin.inSeconds) return CastResume.restage;
+        return CastResume.cast;
+      case PendingPhase.txProven:
+        return CastResume.sendProven;
+      case PendingPhase.sent:
+        return CastResume.confirm;
+    }
+  }
+
+  /// Registration: whether the kept ZKPassport proof can still be sent. The contract accepts a proof for [validitySeconds] after it was made.
+  bool registrationProofUsable(int nowSeconds, int validitySeconds, {int marginSeconds = 120}) {
+    final received = proofReceivedAt;
+    return received != null && nowSeconds - received + marginSeconds < validitySeconds;
+  }
+
+  /// The ballot spends staging pass [counter]. The counter is part of the record before staging starts.
+  void beginStaging(int counter) {
+    stagingCounter = counter;
+    attestation = null;
+    phase = PendingPhase.staging;
+  }
+
+  void stagedWith(Map<String, dynamic> served) {
+    attestation = served;
+    phase = PendingPhase.staged;
+  }
+
+  /// The transaction is proven: its hash is written before it is sent.
+  void txProvenWith(String hash, int expiresAt) {
+    txHash = hash;
+    txExpiresAt = expiresAt;
+    phase = PendingPhase.txProven;
+  }
+
+  void sentTx(String hash) {
+    txHash = hash;
+    phase = PendingPhase.sent;
+  }
+
+  Map<String, dynamic> toJson() => {
+        'kind': kind.name,
+        'key': key,
+        'phase': phase.name,
+        'started_at': startedAt,
+        'slot': slot,
+        'ciphertext': ciphertext,
+        'ct_commitment': ctCommitment,
+        'parent_index_plus_one': parentIndexPlusOne,
+        'staging_counter': stagingCounter,
+        'attestation': attestation,
+        'tx_hash': txHash,
+        'tx_expires_at': txExpiresAt,
+        'proof_received_at': proofReceivedAt,
+      };
+}
+
+/// The secret part of a pending action: JSON in the platform keystore (iOS Keychain, Android Keystore), by [PendingAction.key]. Nothing of it
+/// is written to a plain file.
+abstract class PendingSecrets {
+  Future<Map<String, dynamic>?> read(String key);
+  Future<void> write(String key, Map<String, dynamic> secrets);
+  Future<void> delete(String key);
+}
+
+class KeystorePendingSecrets implements PendingSecrets {
+  KeystorePendingSecrets({FlutterSecureStorage? storage}) : _storage = storage ?? const FlutterSecureStorage();
+
+  final FlutterSecureStorage _storage;
+
+  static String _name(String key) => 'pending_secret_v1_$key';
+
+  @override
+  Future<Map<String, dynamic>?> read(String key) async {
+    final stored = await _storage.read(key: _name(key));
+    return stored == null ? null : jsonDecode(stored) as Map<String, dynamic>;
+  }
+
+  @override
+  Future<void> write(String key, Map<String, dynamic> secrets) => _storage.write(key: _name(key), value: jsonEncode(secrets));
+
+  @override
+  Future<void> delete(String key) => _storage.delete(key: _name(key));
+}
+
+/// The public part of the pending actions: one JSON file in the app's private storage, and the proven transaction of each in a file of its own
+/// (a ClientIVC proof is big). Writes are queued and the file is replaced atomically, so a stop in the middle of one leaves the old record.
+class PendingActionStore {
+  PendingActionStore({Future<Directory> Function()? directory}) : _directory = directory ?? getApplicationSupportDirectory;
+
+  final Future<Directory> Function() _directory;
+
+  Future<File> _file(String name) async => File('${(await _directory()).path}/$name');
+
+  Future<Map<String, dynamic>> _readAll() async {
+    final file = await _file('aztec-pending.json');
+    if (!await file.exists()) return {};
+    try {
+      return jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    } on FormatException {
+      return {}; // a torn file: nothing durable
+    }
+  }
+
+  Future<void> _writeAll(Map<String, dynamic> all) async {
+    final file = await _file('aztec-pending.json');
+    final next = await _file('aztec-pending.json.tmp');
+    await next.writeAsString(jsonEncode(all), flush: true);
+    await next.rename(file.path);
+  }
+
+  Future<PendingAction?> read(String key) => _queued(() async {
+        final json = (await _readAll())[key];
+        return json == null ? null : PendingAction.fromJson(json as Map<String, dynamic>);
+      });
+
+  Future<List<PendingAction>> all() => _queued(() async => [for (final json in (await _readAll()).values) PendingAction.fromJson(json as Map<String, dynamic>)]);
+
+  Future<void> write(PendingAction action) => _queued<void>(() async {
+        final all = await _readAll();
+        all[action.key] = action.toJson();
+        await _writeAll(all);
+      });
+
+  /// Reads the record, lets [change] edit it and writes it back. Does nothing when there is none.
+  Future<PendingAction?> update(String key, void Function(PendingAction action) change) => _queued(() async {
+        final all = await _readAll();
+        final json = all[key];
+        if (json == null) return null;
+        final action = PendingAction.fromJson(json as Map<String, dynamic>);
+        change(action);
+        all[key] = action.toJson();
+        await _writeAll(all);
+        return action;
+      });
+
+  /// Forgets the record and its transaction. The caller deletes the secrets.
+  Future<void> delete(String key) => _queued<void>(() async {
+        final all = await _readAll();
+        if (all.remove(key) != null) await _writeAll(all);
+        final tx = await _file('aztec-pending-tx-$key.b64');
+        if (await tx.exists()) await tx.delete();
+      });
+
+  /// The proven transaction (base64 of `Tx.toBuffer()`), written before it is sent.
+  Future<void> writeTx(String key, String base64Tx) => _queued<void>(() async {
+        final file = await _file('aztec-pending-tx-$key.b64');
+        final next = await _file('aztec-pending-tx-$key.b64.tmp');
+        await next.writeAsString(base64Tx, flush: true);
+        await next.rename(file.path);
+      });
+
+  Future<String?> readTx(String key) => _queued(() async {
+        final file = await _file('aztec-pending-tx-$key.b64');
+        return await file.exists() ? file.readAsString() : null;
+      });
+
+  Future<void> _tail = Future.value();
+
+  Future<T> _queued<T>(Future<T> Function() job) {
+    final done = _tail.then((_) => job());
+    _tail = done.then((_) {}, onError: (Object _) {});
+    return done;
+  }
+}
+
+/// Both halves of the pending actions, for the flows.
+class PendingActions {
+  PendingActions({PendingActionStore? store, PendingSecrets? secrets}) : store = store ?? PendingActionStore(), secrets = secrets ?? KeystorePendingSecrets();
+
+  final PendingActionStore store;
+  final PendingSecrets secrets;
+
+  /// Forgets everything of the action: the secrets first (a record without them only restarts the action), then the record and the kept transaction.
+  Future<void> forget(String key) async {
+    await secrets.delete(key);
+    await store.delete(key);
+  }
+}
+
+/// One proof of a ballot as the contract takes it: the verification key, the proof and the public inputs, as field strings.
+class ProofFields {
+  const ProofFields({required this.vk, required this.proof, required this.publicInputs});
+
+  factory ProofFields.fromJson(Map<String, dynamic> json) => ProofFields(
+        vk: List<String>.from(json['vk'] as List),
+        proof: List<String>.from(json['proof'] as List),
+        publicInputs: List<String>.from(json['public_inputs'] as List),
+      );
+
+  final List<String> vk;
+  final List<String> proof;
+  final List<String> publicInputs;
+
+  Map<String, dynamic> toJson() => {'vk': vk, 'proof': proof, 'public_inputs': publicInputs};
+}
+
+/// The two base proofs of a ballot (the encryption and the ballot circuit). They are the most expensive part of a cast to make and stay
+/// private until the transaction that carries them is sent, so they are kept in the keystore, never in a plain file.
+class BallotProofs {
+  const BallotProofs({required this.encryption, required this.ballot});
+
+  factory BallotProofs.fromJson(Map<String, dynamic> json) => BallotProofs(
+        encryption: ProofFields.fromJson(json['encryption'] as Map<String, dynamic>),
+        ballot: ProofFields.fromJson(json['ballot'] as Map<String, dynamic>),
+      );
+
+  final ProofFields encryption;
+  final ProofFields ballot;
+
+  Map<String, dynamic> toJson() => {'encryption': encryption.toJson(), 'ballot': ballot.toJson()};
+
+  /// The census root the ballot proof was made against (its fifth public input), a field in hex.
+  String? get censusRoot => ballot.publicInputs.length > 4 ? ballot.publicInputs[4] : null;
+}
+
+/// What a vote or a mask keeps in the keystore: the option voted for (null for a mask) and the base proofs.
+class CastSecrets {
+  const CastSecrets({required this.option, required this.proofs});
+
+  factory CastSecrets.fromJson(Map<String, dynamic> json) =>
+      CastSecrets(option: json['option'] as int?, proofs: BallotProofs.fromJson(json['proofs'] as Map<String, dynamic>));
+
+  final int? option;
+  final BallotProofs proofs;
+
+  Map<String, dynamic> toJson() => {'option': option, 'proofs': proofs.toJson()};
+}

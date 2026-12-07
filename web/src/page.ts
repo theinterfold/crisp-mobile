@@ -54,6 +54,8 @@ async function environment(): Promise<Json> {
 /** Commands the page answers itself. Everything else goes to the worker. */
 const pageCommands: Record<string, (args: Json) => Promise<unknown> | unknown> = {
   env: environment,
+  // The host's watchdog: a page WebKit suspended in the background answers only once it runs again.
+  ping: () => ({ visibility: document.visibilityState }),
   'l1.init': (args) => {
     l1 = createL1({ rpcUrl: String(args.rpcUrl), board: args.board as `0x${string}`, interfold: args.interfold as `0x${string}`, ipfsGateway: String(args.ipfsGateway) })
     return { ok: true }

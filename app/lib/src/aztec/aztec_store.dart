@@ -187,6 +187,9 @@ class PollMemory {
 
   bool hasMask(String tx) => masks.any((mask) => mask.tx == tx);
 
+  /// Whether a vote or a mask with this transaction hash is recorded: a resumed action records its ballot once.
+  bool hasBallot(String tx) => hasMask(tx) || votes.any((vote) => vote.tx == tx);
+
   /// Notes a mask the node accepted. The current vote is not touched.
   void recordMask(String tx, int at, String slot) => masks.add(MaskRecord(tx, at, slot));
 

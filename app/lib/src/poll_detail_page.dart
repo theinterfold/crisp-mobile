@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'aztec/aztec_config.dart';
 import 'aztec/aztec_polls.dart';
 import 'aztec/aztec_store.dart';
+import 'aztec/pending_action.dart';
 import 'aztec/poll_models.dart';
 import 'ui/errors.dart';
 import 'ui/format.dart';
@@ -92,6 +93,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         _slot = slot;
         _error = null;
       });
+      // An action the system stopped (the app was closed, the engine's process was taken back) continues from its last saved step.
+      unawaited(_resumeSaved(poll));
       // `--dart-define=AUTO_REGISTER=true` starts the registration once the poll is loaded (simulator tests).
       if (const bool.fromEnvironment('AUTO_REGISTER') && _registration == null && !_registered) _startRegistration();
     } catch (e) {
@@ -116,7 +119,17 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
 
   void _startCast(int option) {
     _cast?.dispose();
-    final session = widget.polls.cast(_poll, option)..addListener(_onSession);
+    _runCast(widget.polls.cast(_poll, option));
+  }
+
+  /// Adds a mask (an empty ballot) to a registered slot: this phone's own, or a random one.
+  void _startMask(MaskTarget target) {
+    _mask?.dispose();
+    _runMask(widget.polls.mask(_poll, target));
+  }
+
+  void _runCast(CastSession session) {
+    session.addListener(_onSession);
     setState(() {
       _cast = session;
       _selected = null;
@@ -131,10 +144,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     }));
   }
 
-  /// Adds a mask (an empty ballot) to a registered slot: this phone's own, or a random one.
-  void _startMask(MaskTarget target) {
-    _mask?.dispose();
-    final session = widget.polls.mask(_poll, target)..addListener(_onSession);
+  void _runMask(CastSession session) {
+    session.addListener(_onSession);
     setState(() => _mask = session);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final panel = _maskKey.currentContext;
@@ -144,6 +155,27 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       if (session.error == null) HapticFeedback.mediumImpact();
       return _load();
     }));
+  }
+
+  var _resumeChecked = false;
+
+  /// Continues the unfinished registration, vote or mask of the poll that the phone saved, once per visit.
+  Future<void> _resumeSaved(Poll poll) async {
+    if (_resumeChecked || _busy || _registration != null || _cast != null || _mask != null) return;
+    _resumeChecked = true;
+    final saved = await widget.polls.pending.store.read('${poll.e3Id}');
+    if (saved == null || !mounted) return;
+    if (saved.kind == PendingKind.registration) {
+      _startRegistration();
+      return;
+    }
+    final session = await widget.polls.resumeCast(poll);
+    if (session == null || !mounted) return;
+    if (session.isMask) {
+      _runMask(session);
+    } else {
+      _runCast(session);
+    }
   }
 
   void _onSession() {
@@ -348,7 +380,11 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         AppButton(label: 'Copy request link', icon: Icons.content_copy_outlined, kind: ButtonKind.ghost, compact: true, onPressed: () => copyText(context, s.url!, 'Copied the request link')),
       if (failed || s.step == RegistrationStep.registering)
         AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.ghost, compact: true, onPressed: () => copyText(context, '${s.stopwatch.elapsed.inSeconds} s\n${s.perfText}', 'Copied the timings')),
-      if (failed) AppButton(label: 'Try again', icon: Icons.refresh, onPressed: _startRegistration),
+      if (failed) AppButton(label: s.hasSavedProgress ? 'Try again from the saved progress' : 'Try again', icon: Icons.refresh, onPressed: _startRegistration),
+      if (failed && s.hasSavedProgress) ...[
+        const SizedBox(height: 8),
+        AppButton(label: 'Scan again', kind: ButtonKind.ghost, compact: true, onPressed: () => _scanAgain()),
+      ],
       if (failed || s.step.index < RegistrationStep.registering.index) ...[
         const SizedBox(height: 8),
         AppButton(label: failed ? 'Close' : 'Cancel', kind: ButtonKind.outline, onPressed: _cancelRegistration),
@@ -491,7 +527,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ? '$noun stopped'
         : done
             ? (s.confirmation == CastConfirmation.included ? '$noun cast' : '$noun sent')
-            : (mask ? 'Adding a mask on your phone' : 'Voting on your phone');
+            : (s.resuming ? 'Resuming your ${noun.toLowerCase()}…' : (mask ? 'Adding a mask on your phone' : 'Voting on your phone'));
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
@@ -501,17 +537,26 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           if (s.stopwatch.isRunning) _Clock(s.stopwatch),
         ]),
         const SizedBox(height: 8),
-        if (failed)
-          Notice(error: _castError(s), onRetry: () => mask ? _startMask(s.maskTarget!) : _startCast(s.option!))
-        else
+        if (failed) ...[
+          Notice(error: _castError(s), onRetry: () => mask ? _startMask(s.maskTarget!) : _startCast(s.option!)),
+          if (s.hasSavedProgress) ...[
+            const SizedBox(height: 8),
+            const Meta('Your progress is saved on this phone. Retry carries on from the last saved step.'),
+            const SizedBox(height: 8),
+            AppButton(label: 'Discard saved progress and start over', kind: ButtonKind.ghost, compact: true, onPressed: () => _startOver(s)),
+          ],
+        ] else ...[
           Text(
             done
                 ? (s.confirmation == CastConfirmation.included
                     ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}'
                     : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for the block that includes it. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}')
-                : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. Keep the app open.',
+                : (s.resuming
+                    ? 'Carrying on from the progress saved on this phone${s.restored.isEmpty ? '' : ': ${s.restored.map((r) => castStepLabel(r, mask: mask).toLowerCase()).join(', ')} are not repeated'}.'
+                    : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. You can leave the app: it keeps working in the background.'),
             style: AppText.bodyMuted,
           ),
+        ],
         const SizedBox(height: 16),
         for (final step in CastStep.values) _castRow(s, step, failed),
         if (done && s.txHash != null) ...[
@@ -539,11 +584,29 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       number: index + 1,
       label: castStepLabel(step, mask: s.isMask),
       state: state,
-      detail: state == RowState.active && !failed && !done ? s.detail : null,
-      since: s.detailSince,
+      detail: state == RowState.active && !failed && !done ? s.detail : (state == RowState.done && s.restored.contains(step) ? 'Restored from saved progress' : null),
+      since: state == RowState.active ? s.detailSince : null,
       took: state == RowState.done && begin != null && next != null ? next - begin : null,
       failed: failed && state == RowState.active,
     );
+  }
+
+  /// Throws away the ZKPassport proof (or the proven registration) the phone saved and registers from a new scan.
+  Future<void> _scanAgain() async {
+    await widget.polls.discardPending(_poll.e3Id);
+    if (mounted) _startRegistration();
+  }
+
+  /// Throws away what an unfinished ballot saved (the proofs, the option, the proven transaction) and votes or masks again from the start. The
+  /// staging pass it spent stays spent.
+  Future<void> _startOver(CastSession s) async {
+    await widget.polls.discardPending(_poll.e3Id);
+    if (!mounted) return;
+    if (s.isMask) {
+      _startMask(s.maskTarget!);
+    } else {
+      _startCast(s.option!);
+    }
   }
 
   UiError _castError(CastSession s) =>

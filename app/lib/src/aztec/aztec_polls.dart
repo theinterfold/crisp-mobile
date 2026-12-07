@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show Uint64List;
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../crisp_server.dart';
 import '../hex.dart';
@@ -13,35 +12,10 @@ import '../rust/api/crisp.dart';
 import '../srs.dart';
 import 'aztec_config.dart';
 import 'aztec_store.dart';
+import 'background_work.dart';
 import 'engine.dart';
+import 'pending_action.dart';
 import 'poll_models.dart';
-
-/// Keeps the screen on from [acquire] to [release]. A phone that locks its screen suspends the app and, with it, the prover and the engine's
-/// WebView; a vote takes minutes and the screen's auto-lock is 30 s on many phones. Holds count, so two sessions never switch it off for each other.
-class ScreenHold {
-  static int _holds = 0;
-  bool _mine = false;
-
-  Future<void> acquire() async {
-    if (_mine) return;
-    _mine = true;
-    if (_holds++ > 0) return;
-    try {
-      await WakelockPlus.enable();
-    } catch (error) {
-      debugPrint('[polls] could not keep the screen on: $error');
-    }
-  }
-
-  Future<void> release() async {
-    if (!_mine) return;
-    _mine = false;
-    if (--_holds > 0) return;
-    try {
-      await WakelockPlus.disable();
-    } catch (_) {}
-  }
-}
 
 /// Why the app cannot register or vote right now, in words for the voter.
 class PollBlocked implements Exception {
@@ -84,12 +58,23 @@ class StartStep {
 /// The poll flow: polls from Ethereum, rounds from Aztec's public logs, registration with ZKPassport and ballots on Aztec.
 /// Everything that touches Aztec runs in the [AztecEngine]; the ballot's proofs are made by `crisp_core`.
 class AztecPolls {
-  AztecPolls({required this.config, required this.engine, AztecSecrets? secrets, PollMemoryStore? memory, http.Client? client})
-      : secrets = secrets ?? AztecSecrets(),
+  AztecPolls({
+    required this.config,
+    required this.engine,
+    AztecSecrets? secrets,
+    PollMemoryStore? memory,
+    PendingActions? pending,
+    http.Client? client,
+  })  : secrets = secrets ?? AztecSecrets(),
         memory = memory ?? PollMemoryStore(),
+        pending = pending ?? PendingActions(),
         server = CrispServer(config.serverUrl, client: client),
         _http = client ?? http.Client() {
     engine.onStopped = _forgetEngine;
+    // What the platform does for background work, and whether the page keeps answering, go to the same trace as the engine's own lines.
+    BackgroundService.instance
+      ..trace = engine.trace
+      ..onActiveChanged = engine.watchPage;
   }
 
   /// The engine was torn down: its account, worker and wallet are gone, and the next [connect] makes them again.
@@ -104,6 +89,9 @@ class AztecPolls {
   final AztecEngine engine;
   final AztecSecrets secrets;
   final PollMemoryStore memory;
+
+  /// What unfinished actions saved, to resume them (see `pending_action.dart`).
+  final PendingActions pending;
   final CrispServer server;
   final http.Client _http;
 
@@ -246,17 +234,26 @@ class AztecPolls {
   }
 
   Future<VoteConfirmation> _follow(BigInt e3Id, String tx) async {
+    final result = await awaitReceipt(tx);
+    await memory.update(e3Id, (m) => m.hasMask(tx) ? m.settleMask(tx, result.outcome) : m.settleVote(tx, result.outcome));
+    // Settled: what the action kept to resume itself (the proofs, the option, the proven transaction) is not needed any more.
+    final saved = await pending.store.read('$e3Id');
+    if (saved != null && saved.txHash == tx) await pending.forget('$e3Id');
+    return result;
+  }
+
+  /// Follows a transaction the node accepted until a receipt settles it: included, or failed. Everything else (a deadline, a node call that
+  /// fails, an engine that was stopped or is starting again) asks again later, sooner at first.
+  Future<VoteConfirmation> awaitReceipt(String tx) async {
     var pause = const Duration(seconds: 5);
     while (true) {
       try {
         final result = await engine.call('confirm', {'txHash': tx, 'timeoutSec': 120}, const Duration(minutes: 3));
         final state = result['state'];
         if (state == 'included' || state == 'failed') {
-          final outcome = state == 'included' ? VoteOutcome.included : VoteOutcome.failed;
-          await memory.update(e3Id, (m) => m.hasMask(tx) ? m.settleMask(tx, outcome) : m.settleVote(tx, outcome));
-          return VoteConfirmation(outcome, blockNumber: result['blockNumber'] as int?, reason: result['error'] as String?);
+          return VoteConfirmation(state == 'included' ? VoteOutcome.included : VoteOutcome.failed, blockNumber: result['blockNumber'] as int?, reason: result['error'] as String?);
         }
-        debugPrint('[polls] ballot $tx is not settled yet: ${result['error']}');
+        debugPrint('[polls] transaction $tx is not settled yet: ${result['error']}');
       } catch (cause) {
         debugPrint('[polls] confirming $tx did not finish: $cause');
       }
@@ -264,6 +261,59 @@ class AztecPolls {
       if (pause < const Duration(minutes: 1)) pause *= 2;
     }
   }
+
+  // -----------------------------------------------------------------------------------------------------------
+  // Resuming unfinished actions (see pending_action.dart)
+  // -----------------------------------------------------------------------------------------------------------
+
+  /// Runs [body] with the engine saving every transaction it proves into the pending action [key] before the worker may send it: the
+  /// transaction first, then the record that names its hash.
+  Future<T> withTxCheckpoints<T>(String key, Future<T> Function() body) async {
+    engine.onTxProven = (tx) async {
+      await pending.store.writeTx(key, tx.txBase64);
+      final saved = await pending.store.update(key, (action) => action.txProvenWith(tx.txHash, tx.expiresAt));
+      if (saved == null) throw StateError('No record of the action to save its transaction in.');
+    };
+    try {
+      return await body();
+    } finally {
+      engine.onTxProven = null;
+    }
+  }
+
+  /// What to do with the proven transaction an action kept before it was stopped: [TxResume.follow] when the node has it (it was sent, or
+  /// is sent now), [TxResume.proveAgain] when it can no longer be mined or the node refuses it. The node's receipt decides first, so a
+  /// transaction that was sent is never sent again and never replaced: no second ballot.
+  Future<TxResume> resumeProvenTx(PendingAction action) async {
+    final tx = await pending.store.readTx(action.key);
+    await _initWorker();
+    final result = await engine.call('resumeTx', {'txHash': action.txHash, 'tx': tx ?? ''}, const Duration(minutes: 3));
+    final state = result['state'] as String;
+    engine.trace('resume: transaction ${(action.txHash ?? '').substring(0, 10)}… is $state${result['error'] == null ? '' : ' (${result['error']})'}');
+    return state == 'known' || state == 'sent' ? TxResume.follow : TxResume.proveAgain;
+  }
+
+  /// The unfinished vote or mask of the poll as a session ready to continue it, or `null` when there is none (or only one whose
+  /// transaction the node already has: confirming those is [resumeConfirmations]).
+  Future<CastSession?> resumeCast(Poll poll) async {
+    final saved = await pending.store.read('${poll.e3Id}');
+    if (saved == null || !saved.isCast || saved.phase == PendingPhase.sent) return null;
+    final secret = await pending.secrets.read(saved.key);
+    if (saved.kind == PendingKind.vote) {
+      final option = secret?['option'] as int?;
+      if (option == null) {
+        // The keystore no longer has the option: the saved vote cannot be finished.
+        await pending.forget(saved.key);
+        return null;
+      }
+      return CastSession(this, poll, option: option, resuming: true);
+    }
+    final own = await secrets.slotKey(poll.e3Id);
+    return CastSession(this, poll, maskTarget: own != null && saved.slot == own.address ? MaskTarget.self : MaskTarget.random, resuming: true);
+  }
+
+  /// Forgets what an unfinished action of the poll saved (its proofs, option and proven transaction). A staging pass it spent stays spent.
+  Future<void> discardPending(BigInt e3Id) => pending.forget('$e3Id');
 
   /// Follows every vote and mask of the poll that no receipt has settled (after the app was closed, say).
   /// Completes when they are all settled, at once if there are none.
@@ -276,6 +326,9 @@ class AztecPolls {
 
   CastSession mask(Poll poll, MaskTarget target) => CastSession(this, poll, maskTarget: target);
 }
+
+/// What became of a proven transaction kept by an action that was stopped.
+enum TxResume { follow, proveAgain }
 
 /// Whose slot a mask is added to (`MaskTarget` of the web app's vote panel).
 enum MaskTarget { random, self }
@@ -313,6 +366,9 @@ enum RegistrationStep { preparing, waitingForPassport, scanned, provingOnPhone, 
 ///
 /// The ZKPassport app opens from the request link and returns to this app; the proof arrives over ZKPassport's encrypted bridge, which
 /// replays what was sent while this app was in the background.
+///
+/// Once the proof arrives it is kept in the keystore, and the proven `register` transaction is kept before it is sent ([PendingAction]):
+/// an app that was stopped carries on from there, without a new scan, and never sends a second registration.
 class RegistrationSession extends ChangeNotifier {
   RegistrationSession(this._polls, this.poll);
 
@@ -337,13 +393,23 @@ class RegistrationSession extends ChangeNotifier {
   SlotKey? slot;
   final stopwatch = Stopwatch();
 
+  /// Carrying on from what the phone saved of an earlier run (a proof or a proven transaction), not starting from a scan.
+  bool resumed = false;
+
+  /// Whether the phone holds saved progress of this registration, which "Scan again" throws away.
+  bool hasSavedProgress = false;
+
   StreamSubscription<Map<String, dynamic>>? _passportEvents;
   StreamSubscription<EngineProgress>? _progress;
+  StreamSubscription<void>? _restarts;
   bool _cancelled = false;
+  int _restartsSurvived = 0;
 
   /// Held from the start to the outcome of the registration transaction (done, failed or cancelled), not to the end of [run]: [run] returns
   /// once the ZKPassport app is open, and the proof and the transaction come later.
-  final _screen = ScreenHold();
+  late final _hold = ActionHold(title: 'Registering to vote', stepCount: RegistrationStep.done.index + 1);
+
+  String get _pendingKey => '${poll.e3Id}';
 
   bool get active => step != RegistrationStep.done && step != RegistrationStep.failed;
 
@@ -351,7 +417,11 @@ class RegistrationSession extends ChangeNotifier {
     step = next;
     detail = text;
     detailSince = since;
-    if (!active) unawaited(_screen.release());
+    if (active) {
+      _hold.step(next.index, text);
+    } else {
+      unawaited(_hold.release(success: next == RegistrationStep.done));
+    }
     notifyListeners();
   }
 
@@ -372,13 +442,27 @@ class RegistrationSession extends ChangeNotifier {
   Future<void> run() async {
     stopwatch.start();
     _perfFrom;
-    await _screen.acquire();
+    await _hold.acquire(detail);
+    // The page's ZKPassport request lives in the engine's memory: an engine the system restarted while the voter was away cannot receive the proof.
+    _restarts = _polls.engine.restarted.listen((_) {
+      if (active && step.index >= RegistrationStep.waitingForPassport.index && step.index <= RegistrationStep.provingOnPhone.index) {
+        _fail('The system restarted the Aztec engine while you were in the ZKPassport app, so it cannot receive the proof. Scan again.');
+      }
+    });
     try {
-      await _run();
+      for (var attempt = 1;; attempt++) {
+        try {
+          await _run();
+          return;
+        } on EngineRestarted catch (restarted) {
+          if (attempt >= 3) rethrow;
+          _polls.engine.trace('registration: ${restarted.reason}; resuming from the saved step');
+        }
+      }
     } catch (cause) {
       _fail(cause);
       // `_fail` is silent after a cancel, which still ends the registration.
-      await _screen.release();
+      await _hold.release(success: false);
     }
   }
 
@@ -392,9 +476,20 @@ class RegistrationSession extends ChangeNotifier {
     // Made before anything is registered with it, so a crash cannot orphan a registration.
     final key = await _polls.secrets.slotKeyOrCreate(poll.e3Id);
     slot = key;
-    if (status.isRegistered(key.address)) throw PollBlocked('This phone is already registered for the poll.');
+    final saved = await _savedRegistration();
+    if (status.isRegistered(key.address)) {
+      if (saved == null) throw PollBlocked('This phone is already registered for the poll.');
+      // The registration the phone was waiting for is on Aztec.
+      await _polls.pending.forget(_pendingKey);
+      _set(RegistrationStep.done, 'Registered on Aztec');
+      return;
+    }
+    if (saved != null) {
+      resumed = true;
+      hasSavedProgress = true;
+    }
 
-    _set(RegistrationStep.preparing, 'Preparing your Aztec account and the prover');
+    _set(RegistrationStep.preparing, saved != null ? 'Resuming your registration' : 'Preparing your Aztec account and the prover');
     final address = await _polls.connect(onStep: (s) => _set(RegistrationStep.preparing, s.text, since: s.since));
     final rules = await _polls.engine.call('checkRules', {
       'nationalityMode': poll.rules.nationalityMode.index,
@@ -403,6 +498,7 @@ class RegistrationSession extends ChangeNotifier {
     });
     if (rules['ok'] != true) throw PollBlocked('${rules['reason']} Do not register for this poll.');
     final requirements = await _polls.engine.call('zkpassportRequirements');
+    if (saved != null && await _resume(saved, requirements)) return;
 
     await _passportEvents?.cancel();
     _passportEvents = _polls.engine.passport.listen(_onPassport);
@@ -424,6 +520,45 @@ class RegistrationSession extends ChangeNotifier {
     debugPrint('[polls] ZKPassport request ${request['requestId']}: $url');
     _set(RegistrationStep.waitingForPassport, 'Open the ZKPassport app to scan your document');
     await openPassportApp();
+  }
+
+  /// What the phone saved of an earlier run of this registration, if anything.
+  Future<PendingAction?> _savedRegistration() async {
+    final saved = await _polls.pending.store.read(_pendingKey);
+    return saved != null && saved.kind == PendingKind.registration ? saved : null;
+  }
+
+  /// Continues from what the phone saved: the proven transaction (only followed, or sent again if the node does not have it and it can
+  /// still be mined) or the ZKPassport proof (registered with, if the contract would still accept it). Returns false when neither is usable
+  /// and the voter has to scan again.
+  Future<bool> _resume(PendingAction saved, Map<String, dynamic> requirements) async {
+    if (saved.phase == PendingPhase.txProven || saved.phase == PendingPhase.sent) {
+      _set(RegistrationStep.registering, 'Resuming: asking the node about your registration transaction');
+      if (await _polls.resumeProvenTx(saved) == TxResume.follow) {
+        _set(RegistrationStep.registering, 'Resuming: waiting for your registration to be included in a block');
+        await _confirm(saved.txHash!);
+        return true;
+      }
+      // It can no longer be mined: the saved proof makes a new one.
+      saved
+        ..phase = PendingPhase.proved
+        ..txHash = null
+        ..txExpiresAt = null;
+      await _polls.pending.store.write(saved);
+    }
+    final secret = await _polls.pending.secrets.read(_pendingKey);
+    final proof = secret?['proof'];
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (proof is! Map<String, dynamic> || !saved.registrationProofUsable(now, (requirements['validitySeconds'] as num).toInt())) {
+      _polls.engine.trace('resume: the saved ZKPassport proof is gone or too old; scanning again');
+      await _polls.pending.forget(_pendingKey);
+      hasSavedProgress = false;
+      resumed = false;
+      return false;
+    }
+    _set(RegistrationStep.registering, 'Resuming: registering with the ZKPassport proof saved on this phone');
+    await _register(proof, fromSaved: true);
+    return true;
   }
 
   /// Opens the request in the ZKPassport app (a universal link), or in the browser when the app is not installed.
@@ -459,27 +594,48 @@ class RegistrationSession extends ChangeNotifier {
         _ => p.detail ?? p.phase,
       };
 
-  Future<void> _register(Map<String, dynamic> proof) async {
-    if (step == RegistrationStep.registering || step == RegistrationStep.done) return;
+  /// Keeps the ZKPassport proof (in the keystore) before anything is done with it: it cost the voter a scan.
+  Future<void> _saveProof(Map<String, dynamic> proof) async {
+    await _polls.pending.secrets.write(_pendingKey, {
+      'proof': {'name': proof['name'], 'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
+    });
+    await _polls.pending.store.write(PendingAction(
+      kind: PendingKind.registration,
+      key: _pendingKey,
+      phase: PendingPhase.proved,
+      slot: slot?.address,
+      proofReceivedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    ));
+    hasSavedProgress = true;
+  }
+
+  Future<void> _register(Map<String, dynamic> proof, {bool fromSaved = false}) async {
+    if (step == RegistrationStep.done || (step == RegistrationStep.registering && !fromSaved)) return;
     _set(RegistrationStep.registering, 'Proof received (${proof['name']}, circuits ${proof['version']}). Registering on Aztec');
     try {
-      final result = await _polls.engine.call(
-        'register',
-        {
-          'e3Id': poll.e3Id.toString(),
-          'slot': slot!.address,
-          'proof': {'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
-        },
-        const Duration(minutes: 20),
+      if (!fromSaved) await _saveProof(proof);
+      final result = await _polls.withTxCheckpoints(
+        _pendingKey,
+        () => _polls.engine.call(
+          'register',
+          {
+            'e3Id': poll.e3Id.toString(),
+            'slot': slot!.address,
+            'proof': {'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
+          },
+          const Duration(minutes: 20),
+        ),
       );
       txHash = result['txHash'] as String;
       debugPrint('[polls] registered: tx $txHash (${result['timings']}, pxe ${result['pxe']})');
-      await _polls.memory.update(poll.e3Id, (memory) {
-        memory
-          ..registrationTx = txHash
-          ..registeredAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      });
-      _set(RegistrationStep.done, 'Registered on Aztec');
+      await _registered(txHash!);
+    } on EngineRestarted catch (restarted) {
+      if (++_restartsSurvived > 3) {
+        _fail(restarted);
+      } else {
+        _polls.engine.trace('registration: ${restarted.reason}; resuming from the saved step');
+        unawaited(_resumeAfterRestart());
+      }
     } catch (cause) {
       _fail(cause);
     } finally {
@@ -487,20 +643,71 @@ class RegistrationSession extends ChangeNotifier {
     }
   }
 
+  /// The engine restarted under a running `register`: a new one starts, and the registration continues from the saved proof or transaction.
+  Future<void> _resumeAfterRestart() async {
+    try {
+      resumed = true;
+      _set(RegistrationStep.registering, 'The engine restarted. Resuming your registration');
+      await _polls.connect();
+      final requirements = await _polls.engine.call('zkpassportRequirements');
+      final saved = await _savedRegistration();
+      if (saved == null || !await _resume(saved, requirements)) throw PollBlocked('The saved ZKPassport proof can no longer be used. Scan again.');
+    } on EngineRestarted catch (restarted) {
+      if (++_restartsSurvived > 3) {
+        _fail(restarted);
+      } else {
+        unawaited(_resumeAfterRestart());
+      }
+    } catch (cause) {
+      _fail(cause);
+    }
+  }
+
+  /// Waits for the receipt of a registration transaction the node accepted.
+  Future<void> _confirm(String hash) async {
+    txHash = hash;
+    final result = await _polls.awaitReceipt(hash);
+    if (result.outcome == VoteOutcome.included) {
+      await _registered(hash);
+      return;
+    }
+    // Aztec did not include it: the saved proof (if the contract still accepts it) registers again.
+    await _polls.pending.store.update(_pendingKey, (saved) {
+      saved
+        ..phase = PendingPhase.proved
+        ..txHash = null
+        ..txExpiresAt = null;
+    });
+    _fail('Aztec did not include the registration: ${result.reason}');
+  }
+
+  Future<void> _registered(String hash) async {
+    await _polls.memory.update(poll.e3Id, (memory) {
+      memory
+        ..registrationTx = hash
+        ..registeredAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    });
+    await _polls.pending.forget(_pendingKey);
+    hasSavedProgress = false;
+    _set(RegistrationStep.done, 'Registered on Aztec');
+  }
+
   Future<void> cancel() async {
     _cancelled = true;
-    await _screen.release();
+    await _hold.release(success: false);
     await _passportEvents?.cancel();
     await _progress?.cancel();
+    await _restarts?.cancel();
     await _polls.engine.call('passport.cancel').catchError((Object _) => <String, dynamic>{});
   }
 
   @override
   void dispose() {
     _cancelled = true;
-    unawaited(_screen.release());
+    unawaited(_hold.release(success: false));
     unawaited(_passportEvents?.cancel());
     unawaited(_progress?.cancel());
+    unawaited(_restarts?.cancel());
     super.dispose();
   }
 }
@@ -525,14 +732,30 @@ String castStepLabel(CastStep step, {required bool mask}) => switch (step) {
 /// inclusion in a block is confirmed in the background.
 enum CastConfirmation { pending, included, failed }
 
+/// What a cast needs from the checks of the round, for the steps after them.
+class _CastContext {
+  _CastContext({required this.slot, required this.slotKey, required this.status, required this.credits, required this.wiring});
+
+  final String slot;
+  final SlotKey slotKey;
+  final AztecRoundStatus status;
+  final BigInt credits;
+  final ServerWiring wiring;
+}
+
 /// Casts one ballot as the poll web app does (`submitBallot`): encrypts it to the poll's committee key, proves it natively, has the CRISP
 /// server stage the ciphertext and attest its availability, and sends `cast` to the Aztec contract from this phone's account.
 ///
 /// A vote is a signed one-hot ballot for the phone's own slot. A mask ([maskTarget]) is an unsigned all-zero ballot for any registered slot
 /// (the phone's own or another voter's): the circuit adds it to the slot's current ciphertext, so the slot's choice is unchanged, and on Aztec
 /// it looks like a vote or a re-vote. Both are staged with the phone's own slot key and spend one staging counter.
+///
+/// Every step that finishes is saved first ([PendingAction]), so a run the system stopped (the app was closed, the engine's WebView process
+/// was taken back) continues from the last saved step: the proofs are not made again, the staging pass already spent is reused, the proven
+/// transaction is sent again only if the node does not have it, and a transaction the node accepted is only followed.
 class CastSession extends ChangeNotifier {
-  CastSession(this._polls, this.poll, {this.option, this.maskTarget}) : assert((option == null) != (maskTarget == null), 'a vote or a mask, not both');
+  CastSession(this._polls, this.poll, {this.option, this.maskTarget, this.resuming = false})
+      : assert((option == null) != (maskTarget == null), 'a vote or a mask, not both');
 
   final AztecPolls _polls;
   final Poll poll;
@@ -544,6 +767,15 @@ class CastSession extends ChangeNotifier {
   final MaskTarget? maskTarget;
 
   bool get isMask => maskTarget != null;
+
+  /// Carrying on from the progress the phone saved of an earlier run (shown as "Resuming…"): the app was closed, or the system stopped it.
+  bool resuming;
+
+  /// The steps whose results were restored from the saved progress instead of made again in this run.
+  final restored = <CastStep>{};
+
+  /// Whether the phone holds saved progress of this ballot, which "Start over" throws away.
+  bool hasSavedProgress = false;
 
   /// The slot the mask is for, once it is drawn.
   String? maskedSlot;
@@ -577,6 +809,7 @@ class CastSession extends ChangeNotifier {
     detail = text;
     detailSince = since;
     startedAt.putIfAbsent(next, () => stopwatch.elapsed);
+    _hold.step(next.index, text);
     debugPrint('[polls] cast ${next.name}: $text (${stopwatch.elapsed.inSeconds}s)');
     notifyListeners();
   }
@@ -592,28 +825,43 @@ class CastSession extends ChangeNotifier {
     return [
       for (var i = 0; i < begun.length; i++)
         '${castStepLabel(begun[i], mask: isMask)}: ${(((i + 1 < begun.length ? startedAt[begun[i + 1]]! : stopwatch.elapsed) - startedAt[begun[i]]!).inMilliseconds / 1000).toStringAsFixed(1)} s',
+      if (restored.isNotEmpty) 'restored from saved progress: ${restored.map((s) => castStepLabel(s, mask: isMask)).join(', ')}',
       ...timings.entries.map((e) => '  ${e.key}: ${(e.value / 1000).toStringAsFixed(1)} s'),
     ].join('\n');
   }
 
-  /// Held from the start of the vote to the receipt of its transaction (or its failure, or the panel closing).
-  final _screen = ScreenHold();
+  /// Held from the start of the vote to the receipt of its transaction (or its failure, or the panel closing): the screen stays on, and the
+  /// platform is asked to keep the app running in the background and shows the steps (see [ActionHold]).
+  late final _hold = ActionHold(title: isMask ? 'Adding a mask' : 'Casting your vote', stepCount: CastStep.values.length);
+
+  String get _pendingKey => '${poll.e3Id}';
 
   Future<void> run() async {
     stopwatch.start();
     _perfFrom;
-    await _screen.acquire();
+    await _hold.acquire(detail);
     final progress = _polls.engine.progress.listen((p) {
       if (step == CastStep.transaction) _enter(CastStep.transaction, RegistrationSession._progressText(p));
     });
     try {
-      await _run();
+      for (var attempt = 1;; attempt++) {
+        try {
+          await _run();
+          break;
+        } on EngineRestarted catch (restarted) {
+          // The system took the engine's WebView back: a new engine starts and the run continues from its last saved step.
+          if (attempt >= 3) rethrow;
+          resuming = true;
+          _polls.engine.trace('${isMask ? 'mask' : 'vote'}: ${restarted.reason}; resuming from the saved step (attempt ${attempt + 1})');
+          _enter(step, 'The engine was restarted. Resuming from your saved progress');
+        }
+      }
     } catch (cause) {
       debugPrint('[polls] cast failed: $cause');
       error = '$cause';
       errorDetail = cause is EngineException ? cause.diagnostics : null;
       errorReport = cause is EngineException ? cause.report : null;
-      await _screen.release();
+      await _hold.release(success: false);
       notifyListeners();
     } finally {
       stopwatch.stop();
@@ -633,15 +881,73 @@ class CastSession extends ChangeNotifier {
 
   static BigInt _field(String hexField) => BigInt.parse(hexField.startsWith('0x') ? hexField.substring(2) : hexField, radix: 16);
 
+  static int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// The unfinished action the phone saved for the poll, when it is this ballot: the same kind, the same option (a mask: the same slot when
+  /// it is for this phone's own). A different one is thrown away, unless its transaction may already be with the node: a new ballot must not
+  /// start over it.
+  Future<PendingAction?> _savedAction(String ownSlot) async {
+    final saved = await _polls.pending.store.read(_pendingKey);
+    if (saved == null || !saved.isCast) return null;
+    var same = saved.kind == (isMask ? PendingKind.mask : PendingKind.vote);
+    if (same && !isMask) same = (await _polls.pending.secrets.read(_pendingKey))?['option'] == option;
+    if (same && isMask && maskTarget == MaskTarget.self) same = saved.slot == ownSlot;
+    if (same) return saved;
+    if (saved.phase.index >= PendingPhase.txProven.index) {
+      throw PollBlocked('An earlier ${saved.kind.name} of this phone is still being sent to Aztec. It finishes first.');
+    }
+    await _polls.pending.forget(_pendingKey);
+    return null;
+  }
+
   Future<void> _run() async {
     final e3Id = poll.e3Id;
     final polls = _polls;
-    _enter(CastStep.check, 'Reading the round from Ethereum, Aztec and the CRISP server');
+    _enter(CastStep.check, resuming ? 'Resuming from your saved progress' : 'Reading the round from Ethereum, Aztec and the CRISP server');
     if (poll.paramSet != AztecPollConfig.paramSet) {
       throw PollBlocked('The poll uses BFV parameter set ${poll.paramSet}; this app has circuits for set ${AztecPollConfig.paramSet} only.');
     }
-    final key = await polls.secrets.slotKey(e3Id);
-    if (key == null) throw PollBlocked('This phone does not hold the key of a slot registered for this poll, so it cannot ${isMask ? 'add a mask' : 'sign a ballot'}.');
+    final slotKey = await polls.secrets.slotKey(e3Id);
+    if (slotKey == null) throw PollBlocked('This phone does not hold the key of a slot registered for this poll, so it cannot ${isMask ? 'add a mask' : 'sign a ballot'}.');
+
+    var saved = await _savedAction(slotKey.address);
+    CastSecrets? secrets;
+    if (saved != null) {
+      final stored = await polls.pending.secrets.read(_pendingKey);
+      secrets = stored == null ? null : CastSecrets.fromJson(stored);
+      // The proofs are needed to go on unless the node already has the transaction.
+      if (secrets == null && saved.phase.index < PendingPhase.sent.index) {
+        polls.engine.trace('resume: the saved proofs are gone from the keystore; starting this ballot over');
+        await polls.pending.forget(_pendingKey);
+        saved = null;
+      }
+    }
+    if (saved != null) {
+      resuming = true;
+      hasSavedProgress = true;
+      _markRestored(saved);
+      polls.engine.trace('resume: ${isMask ? 'mask' : 'vote'} at ${saved.phase.name}${saved.stagingCounter == null ? '' : ', staging pass #${saved.stagingCounter}'}');
+    }
+
+    // The node already has the transaction: only its receipt is awaited.
+    if (saved != null && saved.phase == PendingPhase.sent) {
+      await _recordSent(saved, saved.txHash!);
+      return;
+    }
+    // A proven transaction was saved: the node's receipt decides whether it is followed, sent again, or proven again.
+    if (saved != null && saved.phase == PendingPhase.txProven) {
+      _enter(CastStep.transaction, 'Resuming: asking the node whether it has your transaction');
+      if (await polls.resumeProvenTx(saved) == TxResume.follow) {
+        await _recordSent(saved, saved.txHash!);
+        return;
+      }
+      saved
+        ..phase = PendingPhase.staged
+        ..txHash = null
+        ..txExpiresAt = null;
+      await polls.pending.store.write(saved);
+    }
+
     final status = await _timed('round logs from Aztec', () => polls.roundStatus(poll));
     if (!status.opened) throw PollBlocked('The round is not open on Aztec yet.');
     final committee = status.committeeKey;
@@ -649,15 +955,74 @@ class CastSession extends ChangeNotifier {
     if (BigInt.parse(committee) != BigInt.parse(poll.committeeKeyCommitment)) {
       throw PollBlocked('The committee key on Aztec is not the one Interfold published for this poll.');
     }
-    if (!status.isRegistered(key.address)) throw PollBlocked("This phone's slot is not registered for this poll yet.");
-    // The slot written: the phone's own for a vote, the masked registrant's for a mask.
-    final slot = isMask ? maskSlot(maskTarget!, ownSlot: key.address, members: status.members) : key.address;
+    if (!status.isRegistered(slotKey.address)) throw PollBlocked("This phone's slot is not registered for this poll yet.");
+    // The slot written: the phone's own for a vote, the masked registrant's for a mask (the one the saved mask was for, when resuming).
+    final slot = saved?.slot ?? (isMask ? maskSlot(maskTarget!, ownSlot: slotKey.address, members: status.members) : slotKey.address);
     maskedSlot = isMask ? slot : null;
     final wiring = await _timed('server wiring', () => polls.serverWiring());
     final memory = await polls.memory.read(e3Id);
-    if (memory.stagingUsed >= wiring.stagingMaxRequests) {
+    // A ballot that spent a pass already is not counted again.
+    if ((saved == null || saved.phase.index <= PendingPhase.proved.index) && memory.stagingUsed >= wiring.stagingMaxRequests) {
       throw PollBlocked('This slot has used all ${wiring.stagingMaxRequests} ballots and masks the CRISP server accepts from one voter in a poll.');
     }
+
+    await _timed('engine connect', () => polls.connect(onStep: (s) => _enter(CastStep.check, s.text, since: s.since)));
+    final onChain = await _timed('round and slot on Aztec', () => polls.engine.call('roundOnChain', {'e3Id': e3Id.toString(), 'slot': slot}, const Duration(minutes: 3)));
+    final round = onChain['round'] as Map<String, dynamic>?;
+    if (round == null) throw PollBlocked('The round is not open on Aztec yet.');
+    if (onChain['slotRegistered'] != true) throw PollBlocked(isMask ? 'That slot is not registered for this poll.' : "This phone's slot is not registered for this poll yet.");
+    final credits = BigInt.parse(round['credits'].toString());
+    final context = _CastContext(slot: slot, slotKey: slotKey, status: status, credits: credits, wiring: wiring);
+
+    // Proofs made against another census (someone registered since) no longer fit the contract's: this ballot starts over.
+    if (saved != null && secrets != null) {
+      final root = secrets.proofs.censusRoot;
+      if (root == null || _field(root) != BigInt.parse(status.censusRoot)) {
+        polls.engine.trace('resume: the census changed since the proofs were made; starting this ballot over');
+        await polls.pending.forget(_pendingKey);
+        saved = null;
+        secrets = null;
+        restored.clear();
+      }
+    }
+
+    BallotProofs proofs;
+    PendingAction action;
+    if (saved == null || secrets == null) {
+      (action, proofs) = await _encryptAndProve(context, memory);
+    } else {
+      action = saved;
+      proofs = secrets.proofs;
+    }
+
+    while (action.phase != PendingPhase.sent) {
+      switch (action.castResume(_now)) {
+        case CastResume.stage:
+        case CastResume.restage:
+          await _stage(action, context);
+        case CastResume.cast:
+          await _sendCast(action, context, proofs);
+        case CastResume.fresh:
+        case CastResume.sendProven:
+        case CastResume.confirm:
+          throw StateError('The saved ballot is in an unexpected state (${action.phase.name}).');
+      }
+    }
+  }
+
+  /// The steps a saved ballot has behind it are shown as done.
+  void _markRestored(PendingAction saved) {
+    if (saved.phase.index >= PendingPhase.proved.index) restored.addAll([CastStep.check, CastStep.encrypt, CastStep.prove]);
+    if (saved.phase.index >= PendingPhase.staged.index) restored.add(CastStep.pass);
+    if (saved.phase.index >= PendingPhase.txProven.index) restored.add(CastStep.transaction);
+  }
+
+  /// Encrypts the ballot, proves it, and saves the proofs (in the keystore) and the ballot's public parts before anything is staged.
+  Future<(PendingAction, BallotProofs)> _encryptAndProve(_CastContext context, PollMemory memory) async {
+    final e3Id = poll.e3Id;
+    final polls = _polls;
+    final slot = context.slot;
+    final status = context.status;
 
     // The committee key from the server, accepted only if it matches the on-chain commitment: encrypting to another key would let its
     // supplier read the ballot.
@@ -668,13 +1033,6 @@ class CastSession extends ChangeNotifier {
     if (BigInt.parse(commitment) != BigInt.parse(poll.committeeKeyCommitment)) {
       throw PollBlocked("The committee key the server returned does not match the poll's on-chain commitment. Not voting.");
     }
-
-    await _timed('engine connect', () => polls.connect(onStep: (s) => _enter(CastStep.check, s.text, since: s.since)));
-    final onChain = await _timed('round and slot on Aztec', () => polls.engine.call('roundOnChain', {'e3Id': e3Id.toString(), 'slot': slot}, const Duration(minutes: 3)));
-    final round = onChain['round'] as Map<String, dynamic>?;
-    if (round == null) throw PollBlocked('The round is not open on Aztec yet.');
-    if (onChain['slotRegistered'] != true) throw PollBlocked(isMask ? 'That slot is not registered for this poll.' : "This phone's slot is not registered for this poll yet.");
-    final credits = BigInt.parse(round['credits'].toString());
 
     // The head of the slot: the end of its chain of committed inputs. A new input has to name it as its parent or the tally drops it, so
     // a head that cannot be resolved is an error, never an empty slot.
@@ -713,7 +1071,7 @@ class CastSession extends ChangeNotifier {
         numOptions: poll.numOptions,
         previousCiphertext: head?.ciphertext,
         previousIndex: head == null ? null : BigInt.from(head.index),
-        balance: credits.toString(),
+        balance: context.credits.toString(),
         merkleLeaves: status.censusLeaves,
       ),
     );
@@ -734,18 +1092,18 @@ class CastSession extends ChangeNotifier {
       ctCommitment: prepared.ctCommitment,
     );
     // A mask carries the placeholder signature of the SDK, not a signature of the slot's key.
-    final signature = isMask ? await maskSignature() : await signBallot(privateKey: key.privateKey, digestHex: digest);
+    final signature = isMask ? await maskSignature() : await signBallot(privateKey: context.slotKey.privateKey, digestHex: digest);
     final inputs = await attachSignature(preparedInputsJson: prepared.inputsJson, digestHex: digest, signatureHex: signature);
     await Srs.ensure();
-    final proofs = await proveBase(preset: preset, census: Census.merkle, inputsJson: inputs);
+    final proven = await proveBase(preset: preset, census: Census.merkle, inputsJson: inputs);
     timings['prove_ballot'] = watch.elapsedMilliseconds;
-    timings['prove_encryption_native'] = proofs.timings.proveEncryptionMs.toInt();
-    timings['prove_ballot_native'] = proofs.timings.proveBallotMs.toInt();
+    timings['prove_encryption_native'] = proven.timings.proveEncryptionMs.toInt();
+    timings['prove_ballot_native'] = proven.timings.proveBallotMs.toInt();
     // The values the contract will check, so a mistake fails here and not in a rejected transaction.
-    final pi = [for (final value in proofs.ballot.publicInputs) _field(value)];
+    final pi = [for (final value in proven.ballot.publicInputs) _field(value)];
     if (pi.length != 10) throw StateError('The ballot proof has ${pi.length} public inputs, expected 10.');
-    if (proofs.encryption.publicInputs.length != 3) throw StateError('The encryption proof has an unexpected number of public inputs.');
-    for (final proof in [proofs.encryption, proofs.ballot]) {
+    if (proven.encryption.publicInputs.length != 3) throw StateError('The encryption proof has an unexpected number of public inputs.');
+    for (final proof in [proven.encryption, proven.ballot]) {
       // The sizes `cast` takes: a 115-field verification key and a 410-field proof of a `noir-recursive-no-zk` circuit.
       if (proof.vkFields.length != 115 || proof.proofFields.length != 410) {
         throw StateError('A ballot proof has ${proof.vkFields.length} key fields and ${proof.proofFields.length} proof fields, expected 115 and 410.');
@@ -754,11 +1112,39 @@ class CastSession extends ChangeNotifier {
     if (pi[4] != censusRoot) throw StateError('The proof was made against a different census root than the one rebuilt from the logs.');
     if (pi[7] != _field(prepared.ctCommitment)) throw StateError('The proof commits to a different ciphertext than the one prepared.');
 
-    // ------------------------------------------------------------------------------------------------------
-    _enter(CastStep.pass, 'Proving you hold a registered slot, without saying which');
+    final proofs = BallotProofs(
+      encryption: ProofFields(vk: proven.encryption.vkFields, proof: proven.encryption.proofFields, publicInputs: proven.encryption.publicInputs),
+      ballot: ProofFields(vk: proven.ballot.vkFields, proof: proven.ballot.proofFields, publicInputs: proven.ballot.publicInputs),
+    );
+    // The proofs and the option are kept in the keystore, then the record that says they exist: a stop in between leaves nothing to resume from.
+    await polls.pending.secrets.write(_pendingKey, CastSecrets(option: option, proofs: proofs).toJson());
+    final action = PendingAction(
+      kind: isMask ? PendingKind.mask : PendingKind.vote,
+      key: _pendingKey,
+      phase: PendingPhase.proved,
+      slot: slot,
+      ciphertext: '0x${toHex(prepared.encryptedVote)}',
+      ctCommitment: prepared.ctCommitment,
+      parentIndexPlusOne: prepared.parentIndexPlusOne.toInt(),
+    );
+    await polls.pending.store.write(action);
+    hasSavedProgress = true;
+    return (action, proofs);
+  }
+
+  /// Takes the staging pass and has the server attest the ciphertext. The pass this ballot spends is written down before staging begins and
+  /// reused by every later attempt: a restart never spends another counter for the same ballot.
+  Future<void> _stage(PendingAction action, _CastContext context) async {
+    final e3Id = poll.e3Id;
+    final polls = _polls;
+    _enter(CastStep.pass, action.stagingCounter == null ? 'Proving you hold a registered slot, without saying which' : 'Proving you hold a registered slot (pass #${action.stagingCounter} of this ballot)');
+    final counter = action.stagingCounter ?? (await polls.memory.read(e3Id)).stagingUsed;
+    action.beginStaging(counter);
+    await polls.pending.store.write(action);
     // The counter is consumed before staging: a refused or lost staging used its pass.
-    final counter = memory.stagingUsed;
-    await polls.memory.update(e3Id, (m) => m.stagingUsed = counter + 1);
+    await polls.memory.update(e3Id, (m) {
+      if (m.stagingUsed < counter + 1) m.stagingUsed = counter + 1;
+    });
     final staged = await polls.engine.call(
       'stage',
       {
@@ -766,75 +1152,97 @@ class CastSession extends ChangeNotifier {
         'l1ChainId': polls.config.chainId,
         'program': poll.program,
         'e3Id': e3Id.toString(),
-        'slot': slot,
-        'ciphertext': '0x${toHex(prepared.encryptedVote)}',
-        'ciphertextCommitment': prepared.ctCommitment,
-        'parentIndexPlusOne': prepared.parentIndexPlusOne.toInt(),
-        'census': {'root': status.censusRoot, 'leaves': status.censusLeaves},
-        'credits': credits.toString(),
-        'maxRequests': wiring.stagingMaxRequests,
+        'slot': context.slot,
+        'ciphertext': action.ciphertext,
+        'ciphertextCommitment': action.ctCommitment,
+        'parentIndexPlusOne': action.parentIndexPlusOne,
+        'census': {'root': context.status.censusRoot, 'leaves': context.status.censusLeaves},
+        'credits': context.credits.toString(),
+        'maxRequests': context.wiring.stagingMaxRequests,
         'counter': counter,
-        'slotKey': key.privateKeyHex,
-        'availabilitySigner': wiring.signer,
+        'slotKey': context.slotKey.privateKeyHex,
+        'availabilitySigner': context.wiring.signer,
       },
       const Duration(minutes: 10),
     );
     debugPrint('[polls] staging ${staged['timings']}');
     timings['staging_pass'] = (staged['timings'] as Map<String, dynamic>)['staging_pass'] as int;
     timings['stage_input'] = (staged['timings'] as Map<String, dynamic>)['stage_input'] as int;
-    final attestation = staged['attestation'] as Map<String, dynamic>;
+    action.stagedWith(staged['attestation'] as Map<String, dynamic>);
+    await polls.pending.store.write(action);
+  }
 
-    // ------------------------------------------------------------------------------------------------------
+  /// Proves the Aztec transaction from the saved proofs and attestation and sends it. The worker hands the proven transaction over before it
+  /// sends it ([AztecPolls.withTxCheckpoints]), so its hash is saved when the node first sees it.
+  Future<void> _sendCast(PendingAction action, _CastContext context, BallotProofs proofs) async {
+    final polls = _polls;
     _enter(CastStep.transaction, 'Running the transaction in the Aztec simulator');
-    watch.reset();
-    final result = await polls.engine.call(
-      'cast',
-      {
-        'e3Id': e3Id.toString(),
-        'encryptionVk': proofs.encryption.vkFields,
-        'encryptionProof': proofs.encryption.proofFields,
-        'encryptionPublicInputs': proofs.encryption.publicInputs,
-        'crispVk': proofs.ballot.vkFields,
-        'crispProof': proofs.ballot.proofFields,
-        'slot': slot,
-        'ctCommitment': prepared.ctCommitment,
-        'encryptedVoteHash': attestation['encryptedVoteHash'],
-        'parentIndexPlusOne': prepared.parentIndexPlusOne.toInt(),
-        'prevCommitment': pi[0].toString(),
-        'censusRoot': status.censusRoot,
-        'attestation': attestation,
-        'encryptedVote': '0x${toHex(prepared.encryptedVote)}',
-        'stagingCounter': counter,
-      },
-      const Duration(minutes: 30),
+    final watch = Stopwatch()..start();
+    final attestation = action.attestation!;
+    final result = await polls.withTxCheckpoints(
+      _pendingKey,
+      () => polls.engine.call(
+        'cast',
+        {
+          'e3Id': poll.e3Id.toString(),
+          'encryptionVk': proofs.encryption.vk,
+          'encryptionProof': proofs.encryption.proof,
+          'encryptionPublicInputs': proofs.encryption.publicInputs,
+          'crispVk': proofs.ballot.vk,
+          'crispProof': proofs.ballot.proof,
+          'slot': context.slot,
+          'ctCommitment': action.ctCommitment,
+          'encryptedVoteHash': attestation['encryptedVoteHash'],
+          'parentIndexPlusOne': action.parentIndexPlusOne,
+          'prevCommitment': _field(proofs.ballot.publicInputs[0]).toString(),
+          'censusRoot': context.status.censusRoot,
+          'attestation': attestation,
+          'encryptedVote': action.ciphertext,
+          'stagingCounter': action.stagingCounter,
+        },
+        const Duration(minutes: 30),
+      ),
     );
-    txHash = result['txHash'] as String;
     timings['transaction'] = watch.elapsedMilliseconds;
-    debugPrint('[polls] cast tx $txHash (${result['timings']}, pxe ${result['pxe']})');
+    if (result['checkpointed'] != true) polls.engine.trace('WARNING the proven transaction was sent without being saved first; a stop now cannot be resumed safely');
+    debugPrint('[polls] cast tx ${result['txHash']} (${result['timings']}, pxe ${result['pxe']})');
+    await _recordSent(action, result['txHash'] as String);
+  }
 
+  /// The node accepted [hash]: the ballot is recorded in the phone's memory (once, whoever got here first), the saved action moves to
+  /// "sent" and its receipt is followed. The proofs and the option stay in the keystore until a receipt settles it.
+  Future<void> _recordSent(PendingAction action, String hash) async {
+    final polls = _polls;
+    final slot = action.slot!;
+    final ciphertext = action.ciphertext;
+    final encryptedVoteHash = action.attestation?['encryptedVoteHash'] as String?;
+    txHash = hash;
     // From here the slot's head is this ciphertext, whatever happens next.
-    final sentTx = result['txHash'] as String;
-    await polls.memory.update(e3Id, (m) {
-      m.ciphertexts[(attestation['encryptedVoteHash'] as String).toLowerCase()] = toHex(prepared.encryptedVote);
+    await polls.memory.update(poll.e3Id, (m) {
+      if (m.hasBallot(hash)) return;
+      if (ciphertext != null && encryptedVoteHash != null) m.ciphertexts[encryptedVoteHash.toLowerCase()] = ciphertext.substring(2);
       final at = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       // A mask is kept apart from the votes: it never changes the phone's current vote.
       if (isMask) {
-        m.recordMask(sentTx, at, slot);
+        m.recordMask(hash, at, slot);
       } else {
-        m.recordVote(sentTx, at, option!);
+        m.recordVote(hash, at, option!);
       }
     });
+    action.sentTx(hash);
+    await polls.pending.store.write(action);
     startedAt.putIfAbsent(CastStep.done, () => stopwatch.elapsed);
     step = CastStep.done;
     detail = isMask ? 'The Aztec node accepted your mask' : 'The Aztec node accepted your ballot';
+    _hold.step(CastStep.done.index, detail);
     notifyListeners();
-    unawaited(_watch(sentTx));
+    unawaited(_watch(hash));
   }
 
   @override
   void dispose() {
     _disposed = true;
-    unawaited(_screen.release());
+    unawaited(_hold.release());
     super.dispose();
   }
 
@@ -844,7 +1252,7 @@ class CastSession extends ChangeNotifier {
     final watch = Stopwatch()..start();
     final result = await _polls.confirmBallot(poll.e3Id, hash);
     timings['confirm'] = watch.elapsedMilliseconds;
-    await _screen.release();
+    await _hold.release(success: result.outcome == VoteOutcome.included);
     if (result.outcome == VoteOutcome.included) {
       confirmation = CastConfirmation.included;
       blockNumber = result.blockNumber;
