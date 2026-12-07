@@ -118,25 +118,35 @@ class ActionHold {
   final _stepWatch = Stopwatch();
   Timer? _creep;
 
+  /// Advances with every [acquire], so an acquisition that a [release] overtook knows it is not the current one.
+  int _epoch = 0;
+
   bool get held => _mine;
 
   Future<void> acquire(String text) async {
     if (_mine) return;
     _mine = true;
+    final epoch = ++_epoch;
     _text = text;
     _step = 0;
     _stepWatch
       ..reset()
       ..start();
-    if (_screenHolds++ == 0) {
+    // Both counts are taken before anything is awaited: a [release] that comes while the platform answers undoes exactly these.
+    final firstScreenHold = _screenHolds++ == 0;
+    final begun = _service.begin(title: title, text: text, percent: _percent);
+    if (firstScreenHold) {
       try {
         await WakelockPlus.enable();
       } catch (error) {
         debugPrint('[polls] could not keep the screen on: $error');
       }
     }
-    await _service.begin(title: title, text: text, percent: _percent);
+    await begun;
+    // Released (or released and acquired again) meanwhile: [release] has ended what was begun, and nothing more is published.
+    if (!_mine || epoch != _epoch) return;
     // The system may expire a task whose progress stands still: a step of minutes keeps moving.
+    _creep?.cancel();
     _creep = Timer.periodic(const Duration(seconds: 3), (_) => unawaited(_service.update(title: title, text: _text, percent: _percent)));
   }
 

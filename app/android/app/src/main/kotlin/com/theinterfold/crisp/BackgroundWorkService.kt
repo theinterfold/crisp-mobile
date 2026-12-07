@@ -28,12 +28,13 @@ class BackgroundWorkService : Service() {
             stopForegroundAndSelf()
             return START_NOT_STICKY
         }
-        val notification = buildNotification(
-            this,
+        // Progress that arrived between `begin` and this callback is newer than the start intent.
+        val latest = latest ?: Payload(
             intent?.getStringExtra(EXTRA_TITLE) ?: DEFAULT_TITLE,
             intent?.getStringExtra(EXTRA_TEXT) ?: "",
             intent?.getIntExtra(EXTRA_PROGRESS, 0) ?: 0,
         )
+        val notification = buildNotification(this, latest.title, latest.text, latest.progress)
         // minSdk is 30, so the typed overload (API 29) is always available.
         startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         // `end` can arrive before the system has started the service: the foreground contract is kept (startForeground above), then it stops.
@@ -100,12 +101,19 @@ class BackgroundWorkService : Service() {
         @Volatile
         private var stopRequested = false
 
+        private class Payload(val title: String, val text: String, val progress: Int)
+
+        /** Newest notification payload; the service shows it when it enters the foreground. */
+        @Volatile
+        private var latest: Payload? = null
+
         /** Set by the channel handler; called when the system times the service out. */
         @Volatile
         var expiredListener: (() -> Unit)? = null
 
         fun start(context: Context, title: String, text: String, progress: Int) {
             stopRequested = false
+            latest = Payload(title, text, progress)
             val intent = Intent(context, BackgroundWorkService::class.java)
                 .putExtra(EXTRA_TITLE, title)
                 .putExtra(EXTRA_TEXT, text)
@@ -116,6 +124,7 @@ class BackgroundWorkService : Service() {
         fun stop(context: Context) {
             // Plain stopService: no startForegroundService contract is created by stopping.
             stopRequested = true
+            latest = null
             context.stopService(Intent(context, BackgroundWorkService::class.java))
             context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
             running = false
@@ -123,6 +132,7 @@ class BackgroundWorkService : Service() {
 
         /** Replaces the notification in place; a no-op unless the service is running. */
         fun update(context: Context, title: String, text: String, progress: Int) {
+            latest = Payload(title, text, progress)
             if (!running) return
             context.getSystemService(NotificationManager::class.java)
                 ?.notify(NOTIFICATION_ID, buildNotification(context, title, text, progress))

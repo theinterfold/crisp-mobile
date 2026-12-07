@@ -80,16 +80,19 @@ final class BackgroundWork: NSObject {
     }
     active = true
 
-    legacyTask = UIApplication.shared.beginBackgroundTask(withName: "crisp-action") { [weak self] in
+    var handle = UIBackgroundTaskIdentifier.invalid
+    handle = UIApplication.shared.beginBackgroundTask(withName: "crisp-action") { [weak self] in
       guard let self else { return }
       self.log("the background task expired (\(UIApplication.shared.backgroundTimeRemaining) s left)")
-      // With a continued processing task running, only the plain task's grace period is over.
-      if self.continuedTask != nil {
-        self.endLegacyTask()
-      } else {
+      // With a continued processing task running, only the plain task's grace period is over. Only this
+      // handle is released: a later action may already hold a different one.
+      if self.legacyTask == handle, self.continuedTask == nil {
         self.expired("background task")
+      } else {
+        self.endLegacyTask(handle)
       }
     }
+    legacyTask = handle
     log("background task \(legacyTask == .invalid ? "refused" : "started"), app state \(UIApplication.shared.applicationState.rawValue)")
 
     if #available(iOS 26.0, *) {
@@ -110,8 +113,8 @@ final class BackgroundWork: NSObject {
 
   @available(iOS 26.0, *)
   private func continuedTaskStarted(_ task: BGContinuedProcessingTask) {
-    guard active else {
-      // The action ended before the system started its task.
+    guard active, task.identifier == pendingRequestIdentifier else {
+      // The action ended, or a later one began, before the system started this task: it is not the current request's.
       task.setTaskCompleted(success: true)
       return
     }
@@ -121,7 +124,10 @@ final class BackgroundWork: NSObject {
     task.progress.completedUnitCount = percent
     task.updateTitle(title, subtitle: text)
     task.expirationHandler = { [weak self] in
-      DispatchQueue.main.async { self?.expired("continued processing task") }
+      DispatchQueue.main.async {
+        guard let self, self.continuedTask === task else { return }
+        self.expired("continued processing task")
+      }
     }
     log("continued processing task started, app state \(UIApplication.shared.applicationState.rawValue), \(UIApplication.shared.backgroundTimeRemaining) s of background time")
   }
@@ -152,14 +158,14 @@ final class BackgroundWork: NSObject {
     }
     continuedTask = nil
     pendingRequestIdentifier = nil
-    endLegacyTask()
+    endLegacyTask(legacyTask)
     log("ended (\(success ? "done" : "stopped"))")
   }
 
-  private func endLegacyTask() {
-    guard legacyTask != .invalid else { return }
-    UIApplication.shared.endBackgroundTask(legacyTask)
-    legacyTask = .invalid
+  private func endLegacyTask(_ handle: UIBackgroundTaskIdentifier) {
+    guard handle != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(handle)
+    if legacyTask == handle { legacyTask = .invalid }
   }
 
   /// The system takes the background time back. The action's steps are saved as they complete, so the Dart side only has to know.
@@ -168,14 +174,21 @@ final class BackgroundWork: NSObject {
     log("expired: \(source)")
     channel?.invokeMethod("expired", arguments: source)
     active = false
+    // Detach this action's handles now; a later `begin` during the grace period below owns its own.
+    let expiring = continuedTask
+    let legacy = legacyTask
+    if let identifier = pendingRequestIdentifier, #available(iOS 26.0, *) {
+      BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+    }
+    continuedTask = nil
+    pendingRequestIdentifier = nil
+    legacyTask = .invalid
     // A moment for the Dart side to write down where it was, then give the task back.
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-      guard let self else { return }
-      if #available(iOS 26.0, *), let task = self.continuedTask as? BGContinuedProcessingTask {
+      if #available(iOS 26.0, *), let task = expiring as? BGContinuedProcessingTask {
         task.setTaskCompleted(success: false)
       }
-      self.continuedTask = nil
-      self.endLegacyTask()
+      self?.endLegacyTask(legacy)
     }
   }
 }

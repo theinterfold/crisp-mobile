@@ -232,8 +232,11 @@ vote / mask   proofs ─► staging pass #n ─► attestation ─► proven tx 
 registration  ZKPassport proof ─► proven tx + hash ─► node accepted ─► receipt
 ```
 
-- The ballot's proofs, the option voted for and the ZKPassport proof are secret: they are kept in the
-  platform keystore (Keychain, Android Keystore), never in a plain file. The ciphertext, the
+- The ballot's proofs, the option of an unfinished vote and the ZKPassport proof are secret: while
+  the action is pending they are kept in the platform keystore (Keychain, Android Keystore; on iOS
+  readable after the first unlock, so a locked phone can still save a step), never in a plain pending
+  file. Once the node accepts a ballot, the phone's own history of it (`aztec-polls.json`: the vote,
+  its option, its outcome) is a plain file, as it was before background work. The ciphertext, the
   attestation, the staging counter, the proven transaction and its hash are public and are kept in
   `aztec-pending.json` and `aztec-pending-tx-<poll>.b64`. Everything is deleted when a receipt says
   included or failed.
@@ -245,9 +248,16 @@ registration  ZKPassport proof ─► proven tx + hash ─► node accepted ─�
 - The worker hands every proven transaction to the host and waits for its `ack` before sending it, so
   the hash is on disk before the node can have seen the transaction.
 - On resume the node's receipt decides: a transaction the node knows is only followed. One it does
-  not know is sent again only while its include-by time is ahead; after that it can never be mined
-  and a new one is proven from the saved proofs and attestation. A transaction the node accepted is
-  never sent again.
+  not know is sent again while it can still be mined. It is replaced (a new one is proven from the
+  saved proofs and attestation) only when it can no longer reach a block: its include-by time is
+  past, or the node answered the send with a refusal. A send that got no answer from the node (a
+  timeout, a lost connection) leaves it `uncertain`: the node is asked again until the transaction is
+  known or expired. A transaction the node accepted is never sent again.
+- A cleanup that is cut short never loses the reference to a sent transaction: the record goes
+  before the secrets, a transaction file no record names is removed, and a receipt settles only the
+  action it belongs to.
+- One transaction command (register, cast, the diagnostic) runs at a time, so a transaction is always
+  saved into the record of the action that proved it.
 - The WebView process ending (iOS memory pressure or a crash while suspended) fails the running
   command with `EngineRestarted`; the action starts a new engine and resumes from its saved step.
 - A registration waiting for the ZKPassport proof cannot survive an engine restart (the request lives
@@ -300,7 +310,8 @@ flutter build apk --release --target-platform android-arm64 --dart-define=DIAG_A
 $ADB install -r build/app/outputs/flutter-apk/app-release.apk
 APP=com.theinterfold.crisp
 $ADB shell pm grant $APP android.permission.POST_NOTIFICATIONS
-start() { $ADB logcat -c; $ADB shell am start -n $APP/.MainActivity; }
+# A new process for every scenario (the saved record, which C and D need, is kept: no `pm clear`)
+start() { $ADB shell am force-stop $APP; $ADB logcat -c; $ADB shell am start -n $APP/.MainActivity; }
 wait_for() { $ADB logcat -v time -s flutter | grep -m1 "$1"; }   # blocks until the line shows
 ```
 

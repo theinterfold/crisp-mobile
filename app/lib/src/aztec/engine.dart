@@ -129,10 +129,22 @@ class AztecEngine with WidgetsBindingObserver {
   /// not sent.
   Future<void> Function(ProvenTx tx)? onTxProven;
 
+  /// Counts the engines made so far (it advances when one is torn down): a checkpoint belongs to the worker that made it.
+  var _generation = 0;
+
   Future<void> _checkpointTx(Map<String, dynamic> message) async {
     final tx = ProvenTx(txHash: message['txHash'] as String, expiresAt: int.parse(message['expirationTimestamp'] as String), txBase64: message['tx'] as String);
+    final generation = _generation;
     try {
-      await onTxProven?.call(tx);
+      final save = onTxProven;
+      // Without a saver nothing was written down: no ack, so the worker does not send a transaction that could not be resumed.
+      if (save == null) throw StateError('No action owns this transaction to save it.');
+      await save(tx);
+      // The worker that made this checkpoint is gone (its replacement counts its checkpoints from 1 again): its ack must not release another.
+      if (generation != _generation) {
+        trace('checkpoint: the engine that proved ${tx.txHash.substring(0, 10)}… was replaced; the saved transaction is kept, no ack sent');
+        return;
+      }
       trace('checkpoint: the proven transaction ${tx.txHash.substring(0, 10)}… (${(tx.txBase64.length * 3 / 4 / 1024).round()} KB) is saved');
       await call('ack', {'id': message['id']});
     } catch (error) {
@@ -162,6 +174,8 @@ class AztecEngine with WidgetsBindingObserver {
   Future<void> ensureStarted() {
     final paused = _paused;
     if (paused != null) return paused.future.then((_) => ensureStarted());
+    final stopping = _stopping;
+    if (stopping != null) return stopping.then((_) => ensureStarted());
     return _starting ??= _start().catchError((Object error) {
       _starting = null;
       throw error;
@@ -178,8 +192,26 @@ class AztecEngine with WidgetsBindingObserver {
   }
 
   /// The engine's WebView, page and worker are gone: the commands in flight fail with [error] and [ensureStarted] makes a new engine.
-  Future<void> _tearDown(Object error) async {
+  Future<void> _tearDown(Object error) {
+    late final Future<void> done;
+    done = _tearDownNow(error).whenComplete(() {
+      if (identical(_stopping, done)) _stopping = null;
+    });
+    return _stopping = done;
+  }
+
+  /// The teardown in progress: [ensureStarted] waits for it, so nothing starts on top of a server that is still stopping.
+  Future<void>? _stopping;
+
+  Future<void> _tearDownNow(Object error) async {
+    _generation++;
     _starting = null;
+    // First, what the host remembers of this engine (the worker's init, the account): a command that retries after the failure below must
+    // find the engine not ready and start it again, not call a controller that is already gone.
+    onStopped?.call();
+    controller.value = null;
+    _pageReady = Completer<void>();
+    _workerReady = Completer<void>();
     if (error is EngineRestarted) _restarted.add(null);
     for (final completer in _pending.values) {
       if (!completer.isCompleted) completer.completeError(error);
@@ -189,12 +221,9 @@ class AztecEngine with WidgetsBindingObserver {
       unawaited(socket.close().catchError((Object _) {}));
     }
     _sockets.clear();
-    controller.value = null;
-    await _server?.stop();
+    final server = _server;
     _server = null;
-    _pageReady = Completer<void>();
-    _workerReady = Completer<void>();
-    onStopped?.call();
+    await server?.stop();
   }
 
   /// The system ended the WebView's WebContent process (memory pressure, or a crash while the app was suspended). Everything the page and the

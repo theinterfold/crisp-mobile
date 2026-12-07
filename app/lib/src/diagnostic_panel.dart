@@ -31,7 +31,8 @@ class _DiagnosticPanelState extends State<DiagnosticPanel> {
 
   Future<void> _resumeOrStart() async {
     final saved = await DiagnosticSession.hasSaved(widget.polls);
-    if (!mounted) return;
+    // A session the voter started while the saved one was being read is not replaced.
+    if (!mounted || _session != null) return;
     if (saved || const bool.fromEnvironment('AUTO_DIAG')) _start();
   }
 

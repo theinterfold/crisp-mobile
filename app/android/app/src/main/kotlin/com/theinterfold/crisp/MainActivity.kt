@@ -16,6 +16,10 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         backgroundWork?.dispose()
         backgroundWork = null
+        // The engine that owns the action is going away and can no longer send `end`; backgrounding
+        // the activity does not reach this point.
+        keepAlive.stop()
+        BackgroundWorkService.stop(this)
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

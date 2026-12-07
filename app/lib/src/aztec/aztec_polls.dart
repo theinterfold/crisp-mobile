@@ -235,11 +235,29 @@ class AztecPolls {
 
   Future<VoteConfirmation> _follow(BigInt e3Id, String tx) async {
     final result = await awaitReceipt(tx);
-    await memory.update(e3Id, (m) => m.hasMask(tx) ? m.settleMask(tx, result.outcome) : m.settleVote(tx, result.outcome));
-    // Settled: what the action kept to resume itself (the proofs, the option, the proven transaction) is not needed any more.
-    final saved = await pending.store.read('$e3Id');
-    if (saved != null && saved.txHash == tx) await pending.forget('$e3Id');
+    // The receipt is in; only this phone's own bookkeeping can still fail (a full disk, a locked store). It is tried again with the receipt
+    // already in hand, so a temporary failure never turns an included transaction into an error.
+    await _finalize(e3Id, tx, result);
     return result;
+  }
+
+  Future<void> _finalize(BigInt e3Id, String tx, VoteConfirmation result) async {
+    var pause = const Duration(seconds: 1);
+    for (var attempt = 1;; attempt++) {
+      try {
+        await memory.update(e3Id, (m) => m.hasMask(tx) ? m.settleMask(tx, result.outcome) : m.settleVote(tx, result.outcome));
+        // Settled: what the action kept to resume itself (the proofs, the option, the proven transaction) is not needed any more. Only
+        // the action this receipt settled: a later action of the poll is not touched.
+        final saved = await pending.store.read('$e3Id');
+        if (saved != null && saved.txHash == tx) await pending.settle(saved);
+        return;
+      } catch (cause) {
+        debugPrint('[polls] could not record the receipt of $tx (attempt $attempt): $cause');
+        if (attempt >= 5) rethrow;
+        await Future<void>.delayed(pause);
+        pause *= 2;
+      }
+    }
   }
 
   /// Follows a transaction the node accepted until a receipt settles it: included, or failed. Everything else (a deadline, a node call that
@@ -248,6 +266,8 @@ class AztecPolls {
     var pause = const Duration(seconds: 5);
     while (true) {
       try {
+        // The engine may have been restarted since the last attempt: the worker needs its node address again.
+        await _initWorker();
         final result = await engine.call('confirm', {'txHash': tx, 'timeoutSec': 120}, const Duration(minutes: 3));
         final state = result['state'];
         if (state == 'included' || state == 'failed') {
@@ -268,29 +288,46 @@ class AztecPolls {
 
   /// Runs [body] with the engine saving every transaction it proves into the pending action [key] before the worker may send it: the
   /// transaction first, then the record that names its hash.
-  Future<T> withTxCheckpoints<T>(String key, Future<T> Function() body) async {
-    engine.onTxProven = (tx) async {
-      await pending.store.writeTx(key, tx.txBase64);
-      final saved = await pending.store.update(key, (action) => action.txProvenWith(tx.txHash, tx.expiresAt));
-      if (saved == null) throw StateError('No record of the action to save its transaction in.');
-    };
-    try {
-      return await body();
-    } finally {
-      engine.onTxProven = null;
-    }
+  ///
+  /// One transaction command at a time: the saver, and the worker's checkpoint and send mode, belong to the command that is running, so a
+  /// second one (a cast during a registration) waits for the first to end instead of saving its transaction into the other's record.
+  /// The worker's `ack` is not a transaction command and is never held up by this.
+  Future<T> withTxCheckpoints<T>(String key, Future<T> Function() body) {
+    final done = _txTail.then((_) async {
+      engine.onTxProven = (tx) async {
+        await pending.store.writeTx(key, tx.txBase64);
+        final saved = await pending.store.update(key, (action) => action.txProvenWith(tx.txHash, tx.expiresAt));
+        if (saved == null) throw StateError('No record of the action to save its transaction in.');
+      };
+      try {
+        return await body();
+      } finally {
+        engine.onTxProven = null;
+      }
+    });
+    _txTail = done.then((_) {}, onError: (Object _) {});
+    return done;
   }
+
+  Future<void> _txTail = Future.value();
 
   /// What to do with the proven transaction an action kept before it was stopped: [TxResume.follow] when the node has it (it was sent, or
   /// is sent now), [TxResume.proveAgain] when it can no longer be mined or the node refuses it. The node's receipt decides first, so a
   /// transaction that was sent is never sent again and never replaced: no second ballot.
   Future<TxResume> resumeProvenTx(PendingAction action) async {
     final tx = await pending.store.readTx(action.key);
-    await _initWorker();
-    final result = await engine.call('resumeTx', {'txHash': action.txHash, 'tx': tx ?? ''}, const Duration(minutes: 3));
-    final state = result['state'] as String;
-    engine.trace('resume: transaction ${(action.txHash ?? '').substring(0, 10)}… is $state${result['error'] == null ? '' : ' (${result['error']})'}');
-    return state == 'known' || state == 'sent' ? TxResume.follow : TxResume.proveAgain;
+    var pause = const Duration(seconds: 15);
+    while (true) {
+      await _initWorker();
+      final result = await engine.call('resumeTx', {'txHash': action.txHash, 'tx': tx ?? '', 'expiresAt': action.txExpiresAt}, const Duration(minutes: 3));
+      final state = result['state'] as String;
+      engine.trace('resume: transaction ${(action.txHash ?? '').substring(0, 10)}… is $state${result['error'] == null ? '' : ' (${result['error']})'}');
+      // `uncertain`: the transaction may still reach a block (it could not be sent again, or the send did not answer, and it can be mined
+      // until its include-by time). It is not replaced before then; the node is asked again, and follows it if it shows up.
+      if (state != 'uncertain') return state == 'known' || state == 'sent' ? TxResume.follow : TxResume.proveAgain;
+      await Future<void>.delayed(pause);
+      if (pause < const Duration(minutes: 2)) pause *= 2;
+    }
   }
 
   /// The unfinished vote or mask of the poll as a session ready to continue it, or `null` when there is none (or only one whose
@@ -302,8 +339,13 @@ class AztecPolls {
     if (saved.kind == PendingKind.vote) {
       final option = secret?['option'] as int?;
       if (option == null) {
-        // The keystore no longer has the option: the saved vote cannot be finished.
-        await pending.forget(saved.key);
+        // The keystore no longer has the option: the saved vote cannot be finished. A transaction it may already have sent is followed
+        // to its receipt before the record is dropped: the hash is the only reference to it.
+        if (saved.txHash != null) {
+          unawaited(_settleOrphan(saved).catchError((Object cause) => debugPrint('[polls] could not follow the transaction of a saved vote without its option: $cause')));
+        } else {
+          await pending.forget(saved.key);
+        }
         return null;
       }
       return CastSession(this, poll, option: option, resuming: true);
@@ -312,13 +354,38 @@ class AztecPolls {
     return CastSession(this, poll, maskTarget: own != null && saved.slot == own.address ? MaskTarget.self : MaskTarget.random, resuming: true);
   }
 
+  /// A saved ballot whose option is gone from the keystore: follows its transaction when the node has it (or is given it again), then forgets it.
+  Future<void> _settleOrphan(PendingAction saved) async {
+    if (await resumeProvenTx(saved) == TxResume.follow) await awaitReceipt(saved.txHash!);
+    await pending.settle(saved);
+  }
+
   /// Forgets what an unfinished action of the poll saved (its proofs, option and proven transaction). A staging pass it spent stays spent.
   Future<void> discardPending(BigInt e3Id) => pending.forget('$e3Id');
 
-  /// Follows every vote and mask of the poll that no receipt has settled (after the app was closed, say).
-  /// Completes when they are all settled, at once if there are none.
-  Future<void> resumeConfirmations(BigInt e3Id, PollMemory remembered) =>
-      Future.wait([for (final tx in remembered.pendingBallots) confirmBallot(e3Id, tx)]);
+  /// Follows every vote and mask of the poll that no receipt has settled (after the app was closed, say), and cleans up after one whose
+  /// receipt was recorded but whose saved action was not removed (the app stopped in between). Completes when they are all settled, at once
+  /// if there are none; returns how many it followed.
+  Future<int> resumeConfirmations(BigInt e3Id) async {
+    final key = '$e3Id';
+    final remembered = await memory.read(e3Id);
+    final saved = await pending.store.read(key);
+    final following = {...remembered.pendingBallots};
+    if (saved == null) {
+      await pending.reconcile(key);
+    } else if (saved.isCast && saved.phase == PendingPhase.sent && saved.txHash != null) {
+      final hash = saved.txHash!;
+      // A receipt already recorded in the poll's memory: only the saved action is left to remove. Otherwise its receipt is still awaited
+      // (a mask no vote followed, say).
+      if (remembered.hasBallot(hash) && !following.contains(hash)) {
+        await pending.settle(saved);
+      } else {
+        following.add(hash);
+      }
+    }
+    await Future.wait([for (final tx in following) confirmBallot(e3Id, tx)]);
+    return following.length;
+  }
 
   RegistrationSession registration(Poll poll) => RegistrationSession(this, poll);
 
@@ -393,6 +460,9 @@ class RegistrationSession extends ChangeNotifier {
   SlotKey? slot;
   final stopwatch = Stopwatch();
 
+  /// When the ZKPassport request was made (unix seconds): the proof is generated after it.
+  int? _requestedAt;
+
   /// Carrying on from what the phone saved of an earlier run (a proof or a proven transaction), not starting from a scan.
   bool resumed = false;
 
@@ -443,6 +513,11 @@ class RegistrationSession extends ChangeNotifier {
     stopwatch.start();
     _perfFrom;
     await _hold.acquire(detail);
+    // The voter left while the hold was being taken: nothing is started, and the hold is given back.
+    if (_cancelled) {
+      await _hold.release(success: false);
+      return;
+    }
     // The page's ZKPassport request lives in the engine's memory: an engine the system restarted while the voter was away cannot receive the proof.
     _restarts = _polls.engine.restarted.listen((_) {
       if (active && step.index >= RegistrationStep.waitingForPassport.index && step.index <= RegistrationStep.provingOnPhone.index) {
@@ -505,6 +580,7 @@ class RegistrationSession extends ChangeNotifier {
     _progress = _polls.engine.progress.listen((p) {
       if (step == RegistrationStep.registering) _set(RegistrationStep.registering, _progressText(p));
     });
+    final requestedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final request = await _polls.engine.call('passport.start', {
       'domain': _polls.config.zkPassportDomain,
       'scope': scope,
@@ -517,6 +593,7 @@ class RegistrationSession extends ChangeNotifier {
       'returnDeepLink': _polls.config.returnLink,
     });
     url = request['url'] as String;
+    _requestedAt = requestedAt;
     debugPrint('[polls] ZKPassport request ${request['requestId']}: $url');
     _set(RegistrationStep.waitingForPassport, 'Open the ZKPassport app to scan your document');
     await openPassportApp();
@@ -596,16 +673,20 @@ class RegistrationSession extends ChangeNotifier {
 
   /// Keeps the ZKPassport proof (in the keystore) before anything is done with it: it cost the voter a scan.
   Future<void> _saveProof(Map<String, dynamic> proof) async {
-    await _polls.pending.secrets.write(_pendingKey, {
-      'proof': {'name': proof['name'], 'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
-    });
-    await _polls.pending.store.write(PendingAction(
-      kind: PendingKind.registration,
-      key: _pendingKey,
-      phase: PendingPhase.proved,
-      slot: slot?.address,
-      proofReceivedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-    ));
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    await _polls.pending.save(
+      _pendingKey,
+      {
+        'proof': {'name': proof['name'], 'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
+      },
+      PendingAction(
+        kind: PendingKind.registration,
+        key: _pendingKey,
+        phase: PendingPhase.proved,
+        slot: slot?.address,
+        proofRequestedAt: _requestedAt ?? now,
+      ),
+    );
     hasSavedProgress = true;
   }
 
@@ -628,7 +709,8 @@ class RegistrationSession extends ChangeNotifier {
       );
       txHash = result['txHash'] as String;
       debugPrint('[polls] registered: tx $txHash (${result['timings']}, pxe ${result['pxe']})');
-      await _registered(txHash!);
+      // The node accepted it (a cast sharing the send mode can return before inclusion): the receipt decides, as it does after a restart.
+      await _confirm(txHash!);
     } on EngineRestarted catch (restarted) {
       if (++_restartsSurvived > 3) {
         _fail(restarted);
@@ -986,6 +1068,21 @@ class CastSession extends ChangeNotifier {
       }
     }
 
+    // Someone else may have written to the slot since the proofs were made (a mask from another phone moves its head without changing the
+    // census): the ballot names the head it was made against, so a moved head starts it over. Only before the transaction was proven: from
+    // then on the transaction-first recovery above decides.
+    if (saved != null && secrets != null && saved.phase.index < PendingPhase.txProven.index) {
+      final head = (await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot})))['head'] as Map<String, dynamic>?;
+      final parentIndexPlusOne = head == null ? 0 : (head['index'] as num).toInt() + 1;
+      if (parentIndexPlusOne != saved.parentIndexPlusOne) {
+        polls.engine.trace('resume: the slot has a newer ballot since the proofs were made; starting this ballot over');
+        await polls.pending.forget(_pendingKey);
+        saved = null;
+        secrets = null;
+        restored.clear();
+      }
+    }
+
     BallotProofs proofs;
     PendingAction action;
     if (saved == null || secrets == null) {
@@ -1117,7 +1214,6 @@ class CastSession extends ChangeNotifier {
       ballot: ProofFields(vk: proven.ballot.vkFields, proof: proven.ballot.proofFields, publicInputs: proven.ballot.publicInputs),
     );
     // The proofs and the option are kept in the keystore, then the record that says they exist: a stop in between leaves nothing to resume from.
-    await polls.pending.secrets.write(_pendingKey, CastSecrets(option: option, proofs: proofs).toJson());
     final action = PendingAction(
       kind: isMask ? PendingKind.mask : PendingKind.vote,
       key: _pendingKey,
@@ -1127,7 +1223,7 @@ class CastSession extends ChangeNotifier {
       ctCommitment: prepared.ctCommitment,
       parentIndexPlusOne: prepared.parentIndexPlusOne.toInt(),
     );
-    await polls.pending.store.write(action);
+    await polls.pending.save(_pendingKey, CastSecrets(option: option, proofs: proofs).toJson(), action);
     hasSavedProgress = true;
     return (action, proofs);
   }
@@ -1258,7 +1354,8 @@ class CastSession extends ChangeNotifier {
       }
     });
     action.sentTx(hash);
-    await polls.pending.store.write(action);
+    // Only a record that is still this action's: a receipt that settled it meanwhile has removed it, and it is not written again.
+    await polls.pending.store.markSent(action, hash);
     startedAt.putIfAbsent(CastStep.done, () => stopwatch.elapsed);
     step = CastStep.done;
     detail = isMask ? 'The Aztec node accepted your mask' : 'The Aztec node accepted your ballot';
@@ -1278,7 +1375,18 @@ class CastSession extends ChangeNotifier {
   /// (as the current vote, or as the last mask); the voter is told to send it again.
   Future<void> _watch(String hash) async {
     final watch = Stopwatch()..start();
-    final result = await _polls.confirmBallot(poll.e3Id, hash);
+    final VoteConfirmation result;
+    try {
+      result = await _polls.confirmBallot(poll.e3Id, hash);
+    } catch (cause) {
+      // The receipt could not be written down on this phone (see [AztecPolls.confirmBallot]). Not a failed transaction: it may well be
+      // included, and the poll page follows it again the next time it opens.
+      debugPrint('[polls] cast tx $hash: could not record its receipt: $cause');
+      error = 'Your ${isMask ? 'mask' : 'ballot'} was sent to Aztec, but this phone could not save what happened to it ($cause). It is not lost: open the poll again to check it.';
+      await _hold.release(success: false);
+      if (!_disposed) notifyListeners();
+      return;
+    }
     timings['confirm'] = watch.elapsedMilliseconds;
     await _hold.release(success: result.outcome == VoteOutcome.included);
     if (result.outcome == VoteOutcome.included) {

@@ -163,6 +163,16 @@ async function checkpointTx(tx: any): Promise<void> {
   mark('checkpoint: the host saved the transaction')
 }
 
+/**
+ * Turns the checkpoint on for one transaction command. The flag and the send mode are the worker's, not the command's, so a second
+ * transaction command while one runs would save its transaction into the other's record and clear the other's checkpoint. The host runs
+ * them one at a time; this makes an overlap fail instead of corrupting a checkpoint. (`ack` is not a transaction command.)
+ */
+function beginCheckpointed(): void {
+  if (txCheckpoint) throw new Error('Another transaction is being proven and sent; this one has to wait for it')
+  txCheckpoint = true
+}
+
 /** The host saved what a `txProven` message carried. */
 async function ack(args: Json): Promise<Json> {
   const resolve = acks.get(args.id)
@@ -470,7 +480,7 @@ async function register(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
   progress('preparing', 'Preparing the registration')
-  txCheckpoint = true
+  beginCheckpointed()
   try {
     const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
     return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
@@ -593,8 +603,8 @@ async function cast(args: Json): Promise<Json> {
   mark('cast: prepare')
   progress('preparing', 'Running the cast transaction in the Aztec simulator')
   // The ballot is cast once the node accepted the transaction; `confirm` follows its inclusion.
+  beginCheckpointed()
   sendMode.wait = 'accepted'
-  txCheckpoint = true
   const checkpointsBefore = checkpointsDone
   try {
     const sent = await timed('cast_total', timings, () => client.cast(castArguments))
@@ -646,14 +656,14 @@ async function emptyTransaction(args: Json): Promise<Json> {
   pxeTimings.simulateMs = []
   pxeTimings.witnessMs = []
   pxeTimings.chonkMs = []
-  sendMode.preSimulate = args.preSimulate === true
   // The diagnostic action of the app (`checkpoint`): the transaction is handed to the host before it is sent and the call returns once the
   // node accepted it, as for a vote; the host follows its inclusion with `confirm`.
   const diagnostic = args.checkpoint === true
   if (diagnostic) {
+    beginCheckpointed()
     sendMode.wait = 'accepted'
-    txCheckpoint = true
   }
+  sendMode.preSimulate = args.preSimulate === true
   const result = await timed('send_total', timings, () => new BatchCall(session.wallet, []).send({ from: session.address, fee: session.fee })).finally(() => {
     sendMode.preSimulate = false
     if (diagnostic) {
@@ -672,34 +682,53 @@ async function emptyTransaction(args: Json): Promise<Json> {
   }
 }
 
+const EXPIRY_MARGIN_SECONDS = 120
+
+/** An error without an answer from the node (no connection, a timeout, a gateway error): the node may have received the transaction. */
+const withoutNodeAnswer = (error: unknown): boolean => {
+  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error)
+  return error instanceof TypeError || /fetch|network|timeout|timed out|abort|ECONN|ETIMEDOUT|socket|\b50[234]\b|unreachable/i.test(text)
+}
+
 /**
  * A transaction this phone proved before it was stopped (`txProven`): what to do with it now. The node's receipt decides first: a
  * transaction it knows (waiting or mined) is only followed, never sent again and never replaced by another proof, or the voter would get a
- * second ballot. A transaction it does not know is sent again only while its include-by time is ahead; after that it can never be mined and
- * the host proves a new one. A receipt call that fails says nothing, so it throws and the host asks again.
+ * second ballot. A transaction it does not know is sent again while it can still be mined. A receipt call that fails says nothing, so it
+ * throws and the host asks again.
  *
- * Answers: `known` (follow it), `sent` (the node accepted it now), `expired` (prove a new one: it can no longer be mined) and `rejected`
- * (the node refused it for a reason other than knowing it already, and the host proves a new one).
+ * A transaction is replaced only when it cannot reach a block any more: its include-by time is past (with a margin for block times) or the
+ * node answered the send with a refusal. Until then a node that does not show it only means it did not show it yet (a send whose answer
+ * was lost, a transaction still travelling between nodes), so the state is `uncertain` and the host asks again later.
+ *
+ * Answers: `known` (follow it), `sent` (the node accepted it now), `uncertain` (neither follow nor replace yet), `expired` (prove a new
+ * one: it can no longer be mined) and `rejected` (the node refused it, and the host proves a new one).
  */
 async function resumeTx(args: Json): Promise<Json> {
   const { Tx, TxHash } = await import('@aztec-labs/stdlib/tx')
   const node = await getNode()
   const hash = TxHash.fromString(args.txHash as string)
   if (!(await node.getTxReceipt(hash)).isDropped()) return { state: 'known' }
-  if (!args.tx) return { state: 'expired', error: 'the proven transaction was not kept' }
-  const tx = Tx.fromBuffer(bytesOf(args.tx as string) as never)
-  if (tx.getTxHash().toString() !== hash.toString()) return { state: 'expired', error: 'the kept transaction does not match its hash' }
-  const expiresAt = Number(tx.data.expirationTimestamp)
+  let tx: InstanceType<typeof Tx> | undefined
+  if (args.tx) {
+    const kept = Tx.fromBuffer(bytesOf(args.tx as string) as never)
+    if (kept.getTxHash().toString() === hash.toString()) tx = kept
+  }
+  const expiresAt = tx ? Number(tx.data.expirationTimestamp) : typeof args.expiresAt === 'number' ? args.expiresAt : undefined
   const now = Math.floor(Date.now() / 1000)
-  if (expiresAt - now < 60) return { state: 'expired', error: `the transaction's include-by time (${expiresAt}) is past (now ${now})` }
+  if (expiresAt === undefined) return { state: 'expired', error: 'neither the proven transaction nor its include-by time was kept' }
+  if (now > expiresAt + EXPIRY_MARGIN_SECONDS) return { state: 'expired', error: `the transaction's include-by time (${expiresAt}) is past (now ${now})` }
+  if (!tx) return { state: 'uncertain', error: `the proven transaction was not kept; waiting for its include-by time (${expiresAt})` }
   try {
     await node.sendTx(tx)
     return { state: 'sent' }
   } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
     // A node that already has the transaction refuses it as a duplicate; its receipt says so.
     await new Promise((resolve) => setTimeout(resolve, 3000))
     if (!(await node.getTxReceipt(hash)).isDropped()) return { state: 'known' }
-    return { state: 'rejected', error: error instanceof Error ? error.message : String(error) }
+    // A send that got no answer may have arrived: not replaced before the transaction can no longer be mined.
+    if (withoutNodeAnswer(error)) return { state: 'uncertain', error: message }
+    return { state: 'rejected', error: message }
   }
 }
 

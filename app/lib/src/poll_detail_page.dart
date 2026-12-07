@@ -78,12 +78,10 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       final poll = await polls.loadRound(_poll.e3Id, withScope: true);
       final status = await polls.roundStatus(poll);
       final memory = await polls.memory.read(poll.e3Id);
-      // Ballots no receipt has settled (the app was closed after the node accepted them) are followed again.
-      if (memory.pendingVotes.isNotEmpty) {
-        unawaited(polls.resumeConfirmations(poll.e3Id, memory).then((_) {
-          if (mounted) unawaited(_load());
-        }));
-      }
+      // Ballots no receipt has settled (the app was closed after the node accepted them), votes and masks alike, are followed again.
+      unawaited(polls.resumeConfirmations(poll.e3Id).then((followed) {
+        if (followed > 0 && mounted) unawaited(_load());
+      }).catchError((Object cause) => debugPrint('poll ${poll.e3Id}: could not follow its saved ballots: $cause')));
       final slot = await polls.secrets.slotKey(poll.e3Id);
       if (!mounted) return;
       setState(() {
@@ -93,8 +91,9 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         _slot = slot;
         _error = null;
       });
-      // An action the system stopped (the app was closed, the engine's process was taken back) continues from its last saved step.
-      unawaited(_resumeSaved(poll));
+      // An action the system stopped (the app was closed, the engine's process was taken back) continues from its last saved step. Inside the
+      // error boundary, and before the automatic registration below: a failed read shows as a load error and is tried again on refresh.
+      await _resumeSaved(poll);
       // `--dart-define=AUTO_REGISTER=true` starts the registration once the poll is loaded (simulator tests).
       if (const bool.fromEnvironment('AUTO_REGISTER') && _registration == null && !_registered) _startRegistration();
     } catch (e) {
@@ -159,22 +158,34 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
 
   var _resumeChecked = false;
 
-  /// Continues the unfinished registration, vote or mask of the poll that the phone saved, once per visit.
+  /// A session the voter or the recovery owns: set while the saved action is read, so that what the voter starts meanwhile is not replaced.
+  bool get _hasSession => _busy || _registration != null || _cast != null || _mask != null;
+
+  /// Continues the unfinished registration, vote or mask of the poll that the phone saved, once per visit (a failed check is tried again).
   Future<void> _resumeSaved(Poll poll) async {
-    if (_resumeChecked || _busy || _registration != null || _cast != null || _mask != null) return;
+    if (_resumeChecked || _hasSession) return;
     _resumeChecked = true;
-    final saved = await widget.polls.pending.store.read('${poll.e3Id}');
-    if (saved == null || !mounted) return;
-    if (saved.kind == PendingKind.registration) {
-      _startRegistration();
-      return;
-    }
-    final session = await widget.polls.resumeCast(poll);
-    if (session == null || !mounted) return;
-    if (session.isMask) {
-      _runMask(session);
-    } else {
-      _runCast(session);
+    try {
+      final saved = await widget.polls.pending.store.read('${poll.e3Id}');
+      // Every await below can end with the voter having started an action: a session that exists now is not replaced.
+      if (saved == null || !mounted || _hasSession) return;
+      if (saved.kind == PendingKind.registration) {
+        _startRegistration();
+        return;
+      }
+      final session = await widget.polls.resumeCast(poll);
+      if (session == null || !mounted || _hasSession) {
+        session?.dispose();
+        return;
+      }
+      if (session.isMask) {
+        _runMask(session);
+      } else {
+        _runCast(session);
+      }
+    } catch (_) {
+      _resumeChecked = false;
+      rethrow;
     }
   }
 

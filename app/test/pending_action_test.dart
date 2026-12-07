@@ -132,11 +132,18 @@ void main() {
 
   group('registration', () {
     test('a ZKPassport proof is usable until its validity runs out, with a margin', () {
-      final action = PendingAction(kind: PendingKind.registration, key: '7', phase: PendingPhase.proved, proofReceivedAt: _now);
+      final action = PendingAction(kind: PendingKind.registration, key: '7', phase: PendingPhase.proved, proofRequestedAt: _now);
       expect(action.registrationProofUsable(_now + 60, 3600), isTrue);
       expect(action.registrationProofUsable(_now + 3600 - 60, 3600), isFalse);
       expect(action.registrationProofUsable(_now + 4000, 3600), isFalse);
       expect(PendingAction(kind: PendingKind.registration, key: '7').registrationProofUsable(_now, 3600), isFalse);
+    });
+
+    test('a proof that arrived late counts from its request, not from its delivery', () {
+      // Requested 50 minutes ago, delivered a minute ago: the contract sees a proof dated after the request, at most 50 minutes old.
+      final action = PendingAction(kind: PendingKind.registration, key: '7', phase: PendingPhase.proved, proofRequestedAt: _now - 3000);
+      expect(action.registrationProofUsable(_now, 3600), isTrue);
+      expect(action.registrationProofUsable(_now + 600, 3600), isFalse);
     });
   });
 
@@ -212,6 +219,71 @@ void main() {
     });
   });
 
+  group('cleanup that survives a stop', () {
+    late Directory dir;
+    late PendingActionStore store;
+    late _MemorySecrets secrets;
+    late PendingActions pending;
+
+    setUp(() {
+      dir = Directory.systemTemp.createTempSync('pending_cleanup_test');
+      store = PendingActionStore(directory: () async => dir);
+      secrets = _MemorySecrets();
+      pending = PendingActions(store: store, secrets: secrets);
+    });
+
+    tearDown(() => dir.deleteSync(recursive: true));
+
+    test('a receipt settles its own action, never a later action of the same poll', () async {
+      final first = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.sent, ciphertext: '0xa', startedAt: 1)..txHash = '0xtx1';
+      await store.write(first);
+      // The poll's next action replaced the record before the follower of the first one cleaned up.
+      final second = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.proved, ciphertext: '0xb', startedAt: 2);
+      await pending.save('7', {'option': 1}, second);
+      expect(await pending.settle(first), isFalse);
+      expect((await store.read('7'))?.ciphertext, '0xb');
+      expect(await secrets.read('7'), {'option': 1});
+      expect(await pending.settle(_again(second)), isTrue);
+      expect(await store.read('7'), isNull);
+      expect(await secrets.read('7'), isNull);
+    });
+
+    test('a record that was settled is not written again by an action that still holds it', () async {
+      final action = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.txProven, ciphertext: '0xa', startedAt: 1)..txHash = '0xtx';
+      await store.write(action);
+      await pending.settle(_again(action));
+      expect(await store.markSent(action, '0xtx'), isFalse);
+      expect(await store.read('7'), isNull);
+    });
+
+    test('marking sent changes the record that is still the action\'s', () async {
+      final action = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.txProven, ciphertext: '0xa', startedAt: 1)..txHash = '0xtx';
+      await store.write(action);
+      expect(await store.markSent(action, '0xtx'), isTrue);
+      expect((await store.read('7'))?.phase, PendingPhase.sent);
+    });
+
+    test('a transaction file whose record is gone is removed, and one with a record is kept', () async {
+      await store.write(PendingAction(kind: PendingKind.vote, key: '7'));
+      await store.writeTx('7', 'AAAA');
+      File('${dir.path}/aztec-pending-tx-8.b64').writeAsStringSync('BBBB');
+      File('${dir.path}/aztec-pending-tx-9.b64.tmp').writeAsStringSync('CCCC');
+      await store.all();
+      expect(await store.readTx('7'), 'AAAA');
+      expect(File('${dir.path}/aztec-pending-tx-8.b64').existsSync(), isFalse);
+      expect(File('${dir.path}/aztec-pending-tx-9.b64.tmp').existsSync(), isFalse);
+    });
+
+    test('secrets whose record is gone are removed; secrets of a saved action are not', () async {
+      await secrets.write('7', {'option': 1});
+      await pending.reconcile('7');
+      expect(await secrets.read('7'), isNull);
+      await pending.save('8', {'option': 2}, PendingAction(kind: PendingKind.vote, key: '8'));
+      await pending.reconcile('8');
+      expect(await secrets.read('8'), {'option': 2});
+    });
+  });
+
   group('what a resumed ballot records', () {
     test('a ballot is recorded once, whoever got to it first', () {
       final memory = PollMemory()..recordVote('0xa', 1, 0);
@@ -234,6 +306,7 @@ void main() {
         expect(now, lessThan(percent(3, 0)));
         last = now;
       }
+      expect(percent(2, 60), greaterThan(percent(2, 0)));
       expect(percent(3, 0), greaterThan(percent(2, 3600)));
     });
 

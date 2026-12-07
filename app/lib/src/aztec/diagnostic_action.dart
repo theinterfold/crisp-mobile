@@ -128,7 +128,7 @@ class DiagnosticSession extends ChangeNotifier {
 
   Future<void> _sent(PendingAction action, String hash) async {
     action.sentTx(hash);
-    await _polls.pending.store.write(action);
+    await _polls.pending.store.markSent(action, hash);
     await _confirm(hash);
   }
 
