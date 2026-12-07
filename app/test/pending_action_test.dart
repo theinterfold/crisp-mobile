@@ -56,15 +56,53 @@ void main() {
       expect(PendingAction(kind: PendingKind.vote, key: '7').castResume(_now), CastResume.fresh);
     });
 
-    test('the pass a ballot spent is reused: staging again keeps the counter', () {
+    test('a saved attestation that is still valid is reused: no staging request, the counter stays', () {
+      final action = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.proved)
+        ..beginStaging(4)
+        ..stagedWith(_attestation(_now + 3600));
+      expect(action.castResume(_now), CastResume.cast);
+      expect(_again(action).stagingCounter, 4);
+      expect(_again(action).spentPasses, isEmpty);
+    });
+
+    test('an expired attestation means a spent pass: the next counter is taken and the spent one is recorded', () {
       final action = PendingAction(kind: PendingKind.mask, key: '7', phase: PendingPhase.proved)
         ..beginStaging(5)
         ..stagedWith(_attestation(_now + 30));
-      // The attestation is about to expire: staged again, with the same pass.
       expect(action.castResume(_now), CastResume.restage);
-      action.beginStaging(action.stagingCounter!);
-      expect((action.stagingCounter, action.attestation, action.phase), (5, null, PendingPhase.staging));
+      // The phone counted 6 passes as used already: the next one is #6, never a counter it used.
+      action.abandonPass(nextStagingCounter(action.stagingCounter!, 6));
+      expect((action.stagingCounter, action.attestation, action.phase), (6, null, PendingPhase.staging));
+      expect(action.spentPasses, [5]);
+      expect(_again(action).spentPasses, [5]);
       expect(action.castResume(_now), CastResume.restage);
+    });
+
+    test('a counter saved without an attestation is tried once; the server saying it is spent advances the counter', () {
+      final action = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.proved)..beginStaging(2);
+      // The stop came between the request and the saved answer: the same counter is tried, nothing is recorded as spent yet.
+      final resumed = _again(action);
+      expect(resumed.castResume(_now), CastResume.restage);
+      expect(resumed.stagingCounter, 2);
+      expect(resumed.spentPasses, isEmpty);
+
+      // The server's answer to the repeated request, as the engine reports it.
+      expect(isTagUsed('CRISP server input staging failed (400 Bad Request): {"error":"The staging pass was already used"}'), isTrue);
+      expect(isTagUsed('CRISP server input staging failed (500): boom'), isFalse);
+      resumed.abandonPass(nextStagingCounter(2, 3));
+      expect(resumed.stagingCounter, 3);
+      expect(resumed.spentPasses, [2]);
+
+      // A pass spent twice over is recorded once.
+      resumed.abandonPass(nextStagingCounter(3, 3));
+      resumed.stagingCounter = 3;
+      resumed.abandonPass(4);
+      expect(resumed.spentPasses, [2, 3]);
+    });
+
+    test('the next counter is never one the phone already used', () {
+      expect(nextStagingCounter(2, 0), 3);
+      expect(nextStagingCounter(2, 7), 7);
     });
 
     test('an attestation is used until its margin before the expiry', () {

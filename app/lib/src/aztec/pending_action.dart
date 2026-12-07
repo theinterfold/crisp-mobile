@@ -29,7 +29,7 @@ enum PendingPhase {
   /// Cast: the ballot's proofs are made and kept. Registration: the ZKPassport proof arrived and is kept.
   proved,
 
-  /// Cast: the staging pass [PendingAction.stagingCounter] is spent (or being spent) for this ballot.
+  /// Cast: the staging pass [PendingAction.stagingCounter] is being spent for this ballot (its request may or may not have reached the server).
   staging,
 
   /// Cast: the server's attestation of the ciphertext is kept.
@@ -50,7 +50,8 @@ enum CastResume {
   /// The proofs are kept and no pass was spent: stage with the next counter.
   stage,
 
-  /// A pass was spent for this ballot and its attestation is missing or about to expire: stage again with the same counter, never a new one.
+  /// The attestation is missing or about to expire. With a saved counter and no attestation the pass may not have reached the server: it is
+  /// tried once more. With an expired attestation the pass is spent (the server refuses any second use of a tag): the next counter is used.
   restage,
 
   /// The attestation is kept and valid: make the Aztec transaction from the kept proofs.
@@ -66,6 +67,13 @@ enum CastResume {
 /// How long before its expiry an attestation is treated as expired: the transaction still has to be proven and included.
 const attestationMargin = Duration(minutes: 10);
 
+/// Whether the CRISP server refused a staging request because its pass tag was used before (`TAG_USED`, "The staging pass was already
+/// used"). The server refuses any second use of a tag, whatever the bytes. That is "spent", not a failure: the ballot takes the next counter.
+bool isTagUsed(String message) => message.toLowerCase().contains('staging pass was already used');
+
+/// The counter after [spent]: never one this phone already counted as used.
+int nextStagingCounter(int spent, int usedByPhone) => spent + 1 > usedByPhone ? spent + 1 : usedByPhone;
+
 class PendingAction {
   PendingAction({
     required this.kind,
@@ -77,11 +85,13 @@ class PendingAction {
     this.ctCommitment,
     this.parentIndexPlusOne,
     this.stagingCounter,
+    List<int>? spentPasses,
     this.attestation,
     this.txHash,
     this.txExpiresAt,
     this.proofReceivedAt,
-  }) : startedAt = startedAt ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  })  : spentPasses = spentPasses ?? [],
+        startedAt = startedAt ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   factory PendingAction.fromJson(Map<String, dynamic> json) => PendingAction(
         kind: PendingKind.values.byName(json['kind'] as String),
@@ -93,6 +103,7 @@ class PendingAction {
         ctCommitment: json['ct_commitment'] as String?,
         parentIndexPlusOne: json['parent_index_plus_one'] as int?,
         stagingCounter: json['staging_counter'] as int?,
+        spentPasses: [for (final counter in (json['spent_passes'] as List<dynamic>? ?? const [])) counter as int],
         attestation: (json['attestation'] as Map<String, dynamic>?),
         txHash: json['tx_hash'] as String?,
         txExpiresAt: json['tx_expires_at'] as int?,
@@ -115,8 +126,13 @@ class PendingAction {
   String? ctCommitment;
   int? parentIndexPlusOne;
 
-  /// Cast: the staging pass counter this ballot spent. Set before staging begins, so a restart reuses it and never spends another.
+  /// Cast: the staging pass counter this ballot is using. Set before the staging request, so a restart knows which tag may have reached the
+  /// server. The server refuses any second use of a tag: a restart tries it once more only when no attestation was saved, and takes the next
+  /// counter when the tag turns out spent or its attestation expired (see [spentPasses]).
   int? stagingCounter;
+
+  /// Cast: the counters this ballot spent without casting anything with them (an attestation that expired, a pass the server already had).
+  final List<int> spentPasses;
 
   /// Cast: the server's attestation, as the engine returned it (`inputId`, `encryptedVoteHash`, `expiresAt`, `signature`, `signer`).
   Map<String, dynamic>? attestation;
@@ -169,6 +185,13 @@ class PendingAction {
     phase = PendingPhase.staging;
   }
 
+  /// The pass [stagingCounter] is spent without a ballot cast with it: the ballot takes [next] and stages again. The caller writes the record.
+  void abandonPass(int next) {
+    final spent = stagingCounter;
+    if (spent != null && !spentPasses.contains(spent)) spentPasses.add(spent);
+    beginStaging(next);
+  }
+
   void stagedWith(Map<String, dynamic> served) {
     attestation = served;
     phase = PendingPhase.staged;
@@ -196,6 +219,7 @@ class PendingAction {
         'ct_commitment': ctCommitment,
         'parent_index_plus_one': parentIndexPlusOne,
         'staging_counter': stagingCounter,
+        'spent_passes': spentPasses,
         'attestation': attestation,
         'tx_hash': txHash,
         'tx_expires_at': txExpiresAt,

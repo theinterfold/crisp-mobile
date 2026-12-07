@@ -237,8 +237,11 @@ registration  ZKPassport proof ─► proven tx + hash ─► node accepted ─�
   attestation, the staging counter, the proven transaction and its hash are public and are kept in
   `aztec-pending.json` and `aztec-pending-tx-<poll>.b64`. Everything is deleted when a receipt says
   included or failed.
-- The staging counter a ballot spends is written before staging, and every later attempt reuses it.
-  An attestation about to expire is requested again with the same counter, never a new one.
+- The staging counter a ballot uses is written before the staging request. The server refuses any
+  second use of a tag, so: a saved attestation that is still valid is reused with no request; a
+  counter saved without an attestation is tried once more, and "already used" from the server means
+  spent, so the next counter is taken; an expired attestation means a spent pass, so the next
+  counter is taken and staged. Spent passes are recorded in the ballot's record (`spent_passes`).
 - The worker hands every proven transaction to the host and waits for its `ack` before sending it, so
   the hash is on disk before the node can have seen the transaction.
 - On resume the node's receipt decides: a transaction the node knows is only followed. One it does

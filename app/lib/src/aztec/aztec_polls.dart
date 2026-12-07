@@ -751,7 +751,7 @@ class _CastContext {
 /// it looks like a vote or a re-vote. Both are staged with the phone's own slot key and spend one staging counter.
 ///
 /// Every step that finishes is saved first ([PendingAction]), so a run the system stopped (the app was closed, the engine's WebView process
-/// was taken back) continues from the last saved step: the proofs are not made again, the staging pass already spent is reused, the proven
+/// was taken back) continues from the last saved step: the proofs are not made again, a staging pass is never asked for twice (a spent one moves the ballot to the next counter), the proven
 /// transaction is sent again only if the node does not have it, and a transaction the node accepted is only followed.
 class CastSession extends ChangeNotifier {
   CastSession(this._polls, this.poll, {this.option, this.maskTarget, this.resuming = false})
@@ -1132,44 +1132,72 @@ class CastSession extends ChangeNotifier {
     return (action, proofs);
   }
 
-  /// Takes the staging pass and has the server attest the ciphertext. The pass this ballot spends is written down before staging begins and
-  /// reused by every later attempt: a restart never spends another counter for the same ballot.
+  /// Takes the staging pass and has the server attest the ciphertext. The server refuses any second use of a pass tag, so a pass is never
+  /// asked for twice:
+  /// - a counter saved without an attestation (the stop came between the request and the saved answer) is tried once; if the server says it
+  ///   was already used, that pass is spent and the ballot takes the next counter;
+  /// - an attestation that expired belongs to a spent pass: the ballot takes the next counter and stages again.
+  /// Every spent pass is recorded in the ballot's [PendingAction.spentPasses] (no ballot was cast with it), and the counter in use is written
+  /// down before the request.
   Future<void> _stage(PendingAction action, _CastContext context) async {
     final e3Id = poll.e3Id;
     final polls = _polls;
-    _enter(CastStep.pass, action.stagingCounter == null ? 'Proving you hold a registered slot, without saying which' : 'Proving you hold a registered slot (pass #${action.stagingCounter} of this ballot)');
-    final counter = action.stagingCounter ?? (await polls.memory.read(e3Id)).stagingUsed;
-    action.beginStaging(counter);
-    await polls.pending.store.write(action);
-    // The counter is consumed before staging: a refused or lost staging used its pass.
-    await polls.memory.update(e3Id, (m) {
-      if (m.stagingUsed < counter + 1) m.stagingUsed = counter + 1;
-    });
-    final staged = await polls.engine.call(
-      'stage',
-      {
-        'serverUrl': polls.config.serverUrl,
-        'l1ChainId': polls.config.chainId,
-        'program': poll.program,
-        'e3Id': e3Id.toString(),
-        'slot': context.slot,
-        'ciphertext': action.ciphertext,
-        'ciphertextCommitment': action.ctCommitment,
-        'parentIndexPlusOne': action.parentIndexPlusOne,
-        'census': {'root': context.status.censusRoot, 'leaves': context.status.censusLeaves},
-        'credits': context.credits.toString(),
-        'maxRequests': context.wiring.stagingMaxRequests,
-        'counter': counter,
-        'slotKey': context.slotKey.privateKeyHex,
-        'availabilitySigner': context.wiring.signer,
-      },
-      const Duration(minutes: 10),
-    );
-    debugPrint('[polls] staging ${staged['timings']}');
-    timings['staging_pass'] = (staged['timings'] as Map<String, dynamic>)['staging_pass'] as int;
-    timings['stage_input'] = (staged['timings'] as Map<String, dynamic>)['stage_input'] as int;
-    action.stagedWith(staged['attestation'] as Map<String, dynamic>);
-    await polls.pending.store.write(action);
+    final maxRequests = context.wiring.stagingMaxRequests;
+    final used = (await polls.memory.read(e3Id)).stagingUsed;
+    if (action.stagingCounter == null) {
+      action.beginStaging(used);
+    } else if (action.phase == PendingPhase.staged) {
+      polls.engine.trace('resume: the attestation of pass #${action.stagingCounter} expired; that pass is spent, taking the next');
+      action.abandonPass(nextStagingCounter(action.stagingCounter!, used));
+    }
+    while (true) {
+      final counter = action.stagingCounter!;
+      if (counter >= maxRequests) {
+        await polls.pending.store.write(action);
+        throw PollBlocked('This slot has used all $maxRequests ballots and masks the CRISP server accepts from one voter in a poll.');
+      }
+      _enter(CastStep.pass, 'Proving you hold a registered slot, without saying which${action.spentPasses.isEmpty ? '' : ' (pass #$counter)'}');
+      await polls.pending.store.write(action);
+      // The counter is consumed before staging: a refused or lost staging used its pass.
+      await polls.memory.update(e3Id, (m) {
+        if (m.stagingUsed < counter + 1) m.stagingUsed = counter + 1;
+      });
+      final Map<String, dynamic> staged;
+      try {
+        staged = await polls.engine.call(
+          'stage',
+          {
+            'serverUrl': polls.config.serverUrl,
+            'l1ChainId': polls.config.chainId,
+            'program': poll.program,
+            'e3Id': e3Id.toString(),
+            'slot': context.slot,
+            'ciphertext': action.ciphertext,
+            'ciphertextCommitment': action.ctCommitment,
+            'parentIndexPlusOne': action.parentIndexPlusOne,
+            'census': {'root': context.status.censusRoot, 'leaves': context.status.censusLeaves},
+            'credits': context.credits.toString(),
+            'maxRequests': maxRequests,
+            'counter': counter,
+            'slotKey': context.slotKey.privateKeyHex,
+            'availabilitySigner': context.wiring.signer,
+          },
+          const Duration(minutes: 10),
+        );
+      } on EngineException catch (refused) {
+        if (!isTagUsed(refused.message)) rethrow;
+        // The server has this pass already (a request of an earlier run reached it): spent, not an error.
+        polls.engine.trace('staging: the server already has pass #$counter; it is spent, taking the next');
+        action.abandonPass(nextStagingCounter(counter, (await polls.memory.read(e3Id)).stagingUsed));
+        continue;
+      }
+      debugPrint('[polls] staging ${staged['timings']}');
+      timings['staging_pass'] = (staged['timings'] as Map<String, dynamic>)['staging_pass'] as int;
+      timings['stage_input'] = (staged['timings'] as Map<String, dynamic>)['stage_input'] as int;
+      action.stagedWith(staged['attestation'] as Map<String, dynamic>);
+      await polls.pending.store.write(action);
+      return;
+    }
   }
 
   /// Proves the Aztec transaction from the saved proofs and attestation and sends it. The worker hands the proven transaction over before it
