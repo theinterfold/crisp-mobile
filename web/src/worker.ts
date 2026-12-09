@@ -12,6 +12,8 @@ import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type H
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
 import { perfMark, perfSince, recordRetry, recordRpc, recordSync, startLagSampler } from './perf'
+import { deadlineFetch, retryOnNoAnswer } from './deadline-fetch'
+import { refusedByNode, trackingFetch } from './node-answer'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -135,7 +137,7 @@ const cachedInstances = <T extends object>(node: T): T => {
  * can send the proven one again if the node did not get it (`resumeTx`).
  */
 let txCheckpoint = false
-const acks = new Map<number, () => void>()
+const acks = new Map<number, { resolve: () => void; reject: (error: Error) => void }>()
 let nextCheckpoint = 1
 let checkpointsDone = 0
 // A phone the system froze for a while answers late; the saving is in the same process as this worker, so the wait is long.
@@ -152,13 +154,13 @@ async function checkpointTx(tx: any): Promise<void> {
   const id = nextCheckpoint++
   const hash = tx.getTxHash().toString()
   const acked = new Promise<void>((resolve, reject) => {
-    acks.set(id, resolve)
+    acks.set(id, { resolve, reject })
     setTimeout(() => {
       if (acks.delete(id)) reject(new Error('The app did not confirm that it saved the proven transaction, so it was not sent'))
     }, ACK_TIMEOUT_MS)
   })
   mark('checkpoint: the proven transaction goes to the host')
-  post({ type: 'txProven', id, txHash: hash, expirationTimestamp: String(tx.data.expirationTimestamp), tx: base64Of(tx.toBuffer()) })
+  post({ type: 'txProven', id, actionId: txAction, txHash: hash, expirationTimestamp: String(tx.data.expirationTimestamp), tx: base64Of(tx.toBuffer()) })
   await acked
   checkpointsDone++
   mark('checkpoint: the host saved the transaction')
@@ -173,8 +175,10 @@ async function checkpointTx(tx: any): Promise<void> {
 let txTail: Promise<void> = Promise.resolve()
 let txWaiting = 0
 let txHolder = ''
+/** The action the command that holds the lock works for (its `actionId` argument): its checkpoints carry it, so the host saves them for it. */
+let txAction: string | undefined
 
-async function acquireTx(who: string): Promise<() => void> {
+async function acquireTx(who: string, actionId?: string): Promise<() => void> {
   const before = txTail
   let release!: () => void
   txTail = new Promise<void>((resolve) => (release = resolve))
@@ -186,6 +190,7 @@ async function acquireTx(who: string): Promise<() => void> {
     txWaiting--
   }
   txHolder = who
+  txAction = actionId
   txCheckpoint = true
   mark(`${who}: its turn, the transaction lock is held`)
   let released = false
@@ -193,17 +198,26 @@ async function acquireTx(who: string): Promise<() => void> {
     if (released) return
     released = true
     txCheckpoint = false
+    txAction = undefined
     txHolder = ''
     mark(`${who}: the transaction lock is released`)
     release()
   }
 }
 
-/** The host saved what a `txProven` message carried. */
+/** The host saved what a `txProven` message carried: the transaction may be sent. */
 async function ack(args: Json): Promise<Json> {
-  const resolve = acks.get(args.id)
+  const waiting = acks.get(args.id)
   acks.delete(args.id)
-  resolve?.()
+  waiting?.resolve()
+  return { ok: true }
+}
+
+/** The host did not save what a `txProven` message carried (it belongs to no action the host holds): the transaction is not sent. */
+async function nack(args: Json): Promise<Json> {
+  const waiting = acks.get(args.id)
+  acks.delete(args.id)
+  waiting?.reject(new Error('The app did not save the proven transaction (it belongs to no action it holds), so it was not sent'))
   return { ok: true }
 }
 
@@ -506,7 +520,7 @@ async function register(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
   progress('preparing', 'Preparing the registration')
-  const release = await acquireTx('your registration')
+  const release = await acquireTx('your registration', args.actionId)
   try {
     const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
     return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
@@ -545,6 +559,9 @@ async function isSignedBy(digest: Hex, compact: Hex, signer: Address): Promise<b
   return false
 }
 
+/** How long the CRISP server has to answer a staging request completely (headers and body) before it is asked once more. */
+const STAGING_DEADLINE_MS = 60_000
+
 /**
  * The staging pass (an anonymous, rate-limited ticket proving the sender holds a registered slot key) and the server's availability
  * attestation for the ciphertext, checked the way `buildCast` of `@crisp-e3/aztec` checks it.
@@ -581,7 +598,15 @@ async function stage(args: Json): Promise<Json> {
 
   mark('stage: send the ciphertext to the CRISP server')
   progress('staging', 'Staging the encrypted ballot with the CRISP server')
-  const attestation: InputAttestation = await timed('stage_input', timings, () => stageInput(args.serverUrl, { ...staged, stagingPass }))
+  // A deadline on the whole answer (headers and body), and one retry of the same request when none came: a request that timed out may have
+  // been accepted, and the retry then gets "already used" for the same pass, which the host takes as a spent pass (it takes the next counter).
+  const stagingFetch = deadlineFetch(STAGING_DEADLINE_MS)
+  const attestation: InputAttestation = await timed('stage_input', timings, () =>
+    retryOnNoAnswer(
+      () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
+      (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
+    ),
+  )
 
   // Each part after the server's answer is timed on its own: a phone showed 30 s here while the server answered in under a second.
   mark('stage: check the attestation')
@@ -625,7 +650,7 @@ async function cast(args: Json): Promise<Json> {
   mark('cast: prepare')
   progress('preparing', 'Running the cast transaction in the Aztec simulator')
   // The ballot is cast once the node accepted the transaction; `confirm` follows its inclusion.
-  const release = await acquireTx('your ballot')
+  const release = await acquireTx('your ballot', args.actionId)
   // After the wait: the figures belong to the command that runs.
   for (const key of Object.keys(bbCalls)) delete bbCalls[key]
   pxeTimings.simulateMs = []
@@ -682,7 +707,7 @@ async function emptyTransaction(args: Json): Promise<Json> {
   // The diagnostic action of the app (`checkpoint`): the transaction is handed to the host before it is sent and the call returns once the
   // node accepted it, as for a vote; the host follows its inclusion with `confirm`.
   const diagnostic = args.checkpoint === true
-  const release = diagnostic ? await acquireTx('the test transaction') : undefined
+  const release = diagnostic ? await acquireTx('the test transaction', args.actionId) : undefined
   if (diagnostic) sendMode.wait = 'accepted'
   for (const key of Object.keys(bbCalls)) delete bbCalls[key]
   pxeTimings.simulateMs = []
@@ -708,12 +733,6 @@ async function emptyTransaction(args: Json): Promise<Json> {
 }
 
 const EXPIRY_MARGIN_SECONDS = 120
-
-/** An error without an answer from the node (no connection, a timeout, a gateway error): the node may have received the transaction. */
-const withoutNodeAnswer = (error: unknown): boolean => {
-  const text = error instanceof Error ? `${error.name} ${error.message}` : String(error)
-  return error instanceof TypeError || /fetch|network|timeout|timed out|abort|ECONN|ETIMEDOUT|socket|\b50[234]\b|unreachable/i.test(text)
-}
 
 /**
  * A transaction this phone proved before it was stopped (`txProven`): what to do with it now. The node's receipt decides first: a
@@ -743,17 +762,24 @@ async function resumeTx(args: Json): Promise<Json> {
   if (expiresAt === undefined) return { state: 'expired', error: 'neither the proven transaction nor its include-by time was kept' }
   if (now > expiresAt + EXPIRY_MARGIN_SECONDS) return { state: 'expired', error: `the transaction's include-by time (${expiresAt}) is past (now ${now})` }
   if (!tx) return { state: 'uncertain', error: `the proven transaction was not kept; waiting for its include-by time (${expiresAt})` }
+  // The send goes through a client of its own, not the shared one: the shared client checkpoints every `sendTx` into the action that holds
+  // the transaction lock now, and this transaction is already saved (it belongs to the action that asked, not to that one). The client also
+  // records what the node's HTTP endpoint answered, which decides what a failed send means.
+  const { createAztecNodeClient } = await import('@aztec-labs/aztec.js/node')
+  const transport = trackingFetch()
+  const sender = createAztecNodeClient(config!.nodeUrl, { fetch: transport.fetch as never })
   try {
-    await node.sendTx(tx)
+    await sender.sendTx(tx)
     return { state: 'sent' }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     // A node that already has the transaction refuses it as a duplicate; its receipt says so.
     await new Promise((resolve) => setTimeout(resolve, 3000))
     if (!(await node.getTxReceipt(hash)).isDropped()) return { state: 'known' }
-    // A send that got no answer may have arrived: not replaced before the transaction can no longer be mined.
-    if (withoutNodeAnswer(error)) return { state: 'uncertain', error: message }
-    return { state: 'rejected', error: message }
+    // Only an answer of the node that refuses the transaction replaces it. A send that got no answer (no connection, a timeout, a gateway
+    // error with no JSON body) may have arrived: it is not replaced before the transaction can no longer be mined.
+    if (refusedByNode(transport.answer())) return { state: 'rejected', error: message }
+    return { state: 'uncertain', error: message }
   }
 }
 
@@ -778,6 +804,7 @@ const commands: Record<string, (args: Json) => Promise<Json>> = {
   confirm,
   resumeTx,
   ack,
+  nack,
   emptyTransaction,
   stop,
 }
@@ -819,7 +846,7 @@ function start() {
   self.onmessage = async (event: MessageEvent<{ id: number; cmd: string; args?: Json }>) => {
     const { id, cmd, args } = event.data
     const t0 = performance.now()
-    const quiet = cmd === 'roundLogs' || cmd === 'confirm' || cmd === 'ack'
+    const quiet = cmd === 'roundLogs' || cmd === 'confirm' || cmd === 'ack' || cmd === 'nack'
     const perfFrom = perfMark()
     // The trace says which command a failure belongs to; the poll refresh would only crowd it.
     if (!quiet) mark(`command ${cmd} started`)

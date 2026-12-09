@@ -222,8 +222,12 @@ class PollMemory {
 
 /// One JSON file in the app's private storage: [PollMemory] of every poll, by e3 id.
 class PollMemoryStore {
+  PollMemoryStore({Future<Directory> Function()? directory}) : _directory = directory ?? getApplicationSupportDirectory;
+
+  final Future<Directory> Function() _directory;
+
   Future<File> _file() async {
-    final dir = await getApplicationSupportDirectory();
+    final dir = await _directory();
     return File('${dir.path}/aztec-polls.json');
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
@@ -78,6 +79,8 @@ class PendingAction {
   PendingAction({
     required this.kind,
     required this.key,
+    String? id,
+    String? secretKey,
     this.phase = PendingPhase.started,
     int? startedAt,
     this.slot,
@@ -90,12 +93,17 @@ class PendingAction {
     this.txHash,
     this.txExpiresAt,
     this.proofRequestedAt,
-  })  : spentPasses = spentPasses ?? [],
+  })  : id = id ?? _newId(),
+        secretKey = secretKey ?? key,
+        spentPasses = spentPasses ?? [],
         startedAt = startedAt ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
   factory PendingAction.fromJson(Map<String, dynamic> json) => PendingAction(
         kind: PendingKind.values.byName(json['kind'] as String),
         key: json['key'] as String,
+        // A record written before actions had an id: its own fields name it, the same way every time it is read.
+        id: json['id'] as String? ?? 'legacy:${json['kind']}:${json['started_at']}:${json['ciphertext']}',
+        secretKey: json['secret_key'] as String?,
         phase: PendingPhase.values.byName(json['phase'] as String),
         startedAt: json['started_at'] as int?,
         slot: json['slot'] as String?,
@@ -110,10 +118,23 @@ class PendingAction {
         proofRequestedAt: json['proof_requested_at'] as int?,
       );
 
+  static String _newId() {
+    final random = Random.secure();
+    return [for (var i = 0; i < 16; i++) random.nextInt(256).toRadixString(16).padLeft(2, '0')].join();
+  }
+
   final PendingKind kind;
 
   /// The poll's e3 id, or `diagnostic`: one unfinished action per key.
   final String key;
+
+  /// Names this action for good: a checkpoint, a receipt or a discard is applied to the record only while the record still has this id, so
+  /// what belongs to one action never lands in a later action of the same poll.
+  final String id;
+
+  /// Where this action's secrets are in the keystore (see [PendingActions.save]): the record always names its own, so replacing the record
+  /// of one action by another's never leaves the old record without its secrets.
+  String secretKey;
   PendingPhase phase;
 
   /// Unix seconds.
@@ -182,7 +203,7 @@ class PendingAction {
   }
 
   /// Whether [other] is the same action: the record a caller read earlier is still the one on disk, not a later action of the same poll.
-  bool isSame(PendingAction other) => kind == other.kind && startedAt == other.startedAt && ciphertext == other.ciphertext;
+  bool isSame(PendingAction other) => kind == other.kind && id == other.id;
 
   /// The ballot spends staging pass [counter]. The counter is part of the record before staging starts.
   void beginStaging(int counter) {
@@ -218,6 +239,8 @@ class PendingAction {
   Map<String, dynamic> toJson() => {
         'kind': kind.name,
         'key': key,
+        'id': id,
+        'secret_key': secretKey,
         'phase': phase.name,
         'started_at': startedAt,
         'slot': slot,
@@ -321,12 +344,14 @@ class PendingActionStore {
         await _writeAll(all);
       });
 
-  /// Reads the record, lets [change] edit it and writes it back. Does nothing when there is none.
-  Future<PendingAction?> update(String key, void Function(PendingAction action) change) => _queued(() async {
+  /// Reads the record, lets [change] edit it and writes it back. Does nothing when there is none, or when [where] is given and refuses the
+  /// record (it belongs to another action than the caller's).
+  Future<PendingAction?> update(String key, void Function(PendingAction action) change, {bool Function(PendingAction action)? where}) => _queued(() async {
         final all = await _readAll();
         final json = all[key];
         if (json == null) return null;
         final action = PendingAction.fromJson(json as Map<String, dynamic>);
+        if (where != null && !where(action)) return null;
         change(action);
         all[key] = action.toJson();
         await _writeAll(all);
@@ -371,11 +396,29 @@ class PendingActionStore {
   }
 
   /// The proven transaction (base64 of `Tx.toBuffer()`), written before it is sent.
-  Future<void> writeTx(String key, String base64Tx) => _queued<void>(() async {
-        final file = await _file('aztec-pending-tx-$key.b64');
-        final next = await _file('aztec-pending-tx-$key.b64.tmp');
-        await next.writeAsString(base64Tx, flush: true);
-        await next.rename(file.path);
+  Future<void> writeTx(String key, String base64Tx) => _queued<void>(() => _writeTxFile(key, base64Tx));
+
+  Future<void> _writeTxFile(String key, String base64Tx) async {
+    final file = await _file('aztec-pending-tx-$key.b64');
+    final next = await _file('aztec-pending-tx-$key.b64.tmp');
+    await next.writeAsString(base64Tx, flush: true);
+    await next.rename(file.path);
+  }
+
+  /// Saves the proven transaction of [action] and moves its record to "transaction proven": the bytes and the hash in one storage operation,
+  /// and only while the record on disk is still [action]'s. A checkpoint of an action that no longer owns the record (a later action replaced
+  /// it, or a receipt settled it) writes nothing, not the transaction file either, and returns false.
+  Future<bool> checkpointTx(PendingAction action, String base64Tx, String hash, int expiresAt) => _queued<bool>(() async {
+        final all = await _readAll();
+        final json = all[action.key];
+        if (json == null) return false;
+        final onDisk = PendingAction.fromJson(json as Map<String, dynamic>);
+        if (!onDisk.isSame(action)) return false;
+        await _writeTxFile(action.key, base64Tx);
+        onDisk.txProvenWith(hash, expiresAt);
+        all[action.key] = onDisk.toJson();
+        await _writeAll(all);
+        return true;
       });
 
   Future<String?> readTx(String key) => _queued(() async {
@@ -410,29 +453,54 @@ class PendingActions {
   }
 
   /// Keeps the secrets, then the record that says they exist: a stop in between leaves nothing to resume from.
+  ///
+  /// A record names its own secrets ([PendingAction.secretKey]), and the new action's secrets go to the other of the poll's two names, so
+  /// the record being replaced is never without its secrets: the new secrets are written first, the new record is published naming them, and
+  /// only then are the old secrets removed. A stop before the record is published leaves the old record and its secrets, and secrets no
+  /// record names (removed by [reconcile]); a stop after leaves old secrets no record names (removed by [reconcile]).
   Future<void> save(String key, Map<String, dynamic> secretsJson, PendingAction action) => exclusive(() async {
-        await secrets.write(key, secretsJson);
+        final old = await store.read(key);
+        final names = secretNames(key);
+        if (old == null || old.id != action.id) {
+          action.secretKey = old != null && old.secretKey == names[0] ? names[1] : names[0];
+        } else {
+          action.secretKey = old.secretKey;
+        }
+        await secrets.write(action.secretKey, secretsJson);
         await store.write(action);
+        if (old != null && old.secretKey != action.secretKey) await secrets.delete(old.secretKey);
       });
+
+  /// The two names an action of [key] keeps its secrets under, one at a time.
+  static List<String> secretNames(String key) => [key, '$key.next'];
+
+  /// The secrets [action] kept, or `null`.
+  Future<Map<String, dynamic>?> readSecrets(PendingAction action) => secrets.read(action.secretKey);
 
   /// Forgets everything of the action: the record and the kept transaction first, then the secrets. A stop in between leaves secrets without
   /// a record (removed by [reconcile]); the other order would leave a record whose option is gone, which cannot be told from a lost vote.
   Future<void> forget(String key) => exclusive(() async {
         await store.delete(key);
-        await secrets.delete(key);
+        for (final name in secretNames(key)) {
+          await secrets.delete(name);
+        }
       });
 
   /// Forgets [action] when the record on disk is still it: a receipt settled it, and a later action of the poll is left alone. Returns
   /// whether it was forgotten.
   Future<bool> settle(PendingAction action) => exclusive(() async {
         if (!await store.delete(action.key, unlessChanged: action)) return false;
-        await secrets.delete(action.key);
+        await secrets.delete(action.secretKey);
         return true;
       });
 
-  /// Removes secrets that no record names (a stop between the two deletions of [forget]).
+  /// Removes secrets that no record names (a stop between the two deletions of [forget], or an interrupted [save]).
   Future<void> reconcile(String key) => exclusive(() async {
-        if (await store.read(key) == null && await secrets.read(key) != null) await secrets.delete(key);
+        final record = await store.read(key);
+        for (final name in secretNames(key)) {
+          if (record?.secretKey == name) continue;
+          if (await secrets.read(name) != null) await secrets.delete(name);
+        }
       });
 }
 

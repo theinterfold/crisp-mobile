@@ -46,7 +46,13 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
 
   AztecPollConfig get _config => widget.polls.config;
   int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
-  bool get _busy => (_registration?.active ?? false) || (_cast?.active ?? false) || (_mask?.active ?? false);
+  bool get _busy => (_registration?.active ?? false) || (_cast?.active ?? false) || (_mask?.active ?? false) || _discarding;
+
+  /// A saved action is being removed (see [_discard]): no other action starts until it is done.
+  bool _discarding = false;
+
+  /// Why the saved action was kept when the voter asked to discard it.
+  String? _discardNote;
 
   @override
   void initState() {
@@ -95,6 +101,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       // An action the system stopped (the app was closed, the engine's process was taken back) continues from its last saved step. Inside the
       // error boundary, and before the automatic registration below: a failed read shows as a load error and is tried again on refresh.
       await _resumeSaved(poll);
+      // The voter may have left while the saved action was read: nothing below touches a page that is gone.
+      if (!mounted) return;
       // `--dart-define=AUTO_REGISTER=true` starts the registration once the poll is loaded (simulator tests).
       if (const bool.fromEnvironment('AUTO_REGISTER') && _registration == null && !_registered) _startRegistration();
     } catch (e) {
@@ -403,7 +411,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       if (failed) AppButton(label: s.hasSavedProgress ? 'Try again from the saved progress' : 'Try again', icon: Icons.refresh, onPressed: _startRegistration),
       if (failed && s.hasSavedProgress) ...[
         const SizedBox(height: 8),
-        AppButton(label: 'Scan again', kind: ButtonKind.ghost, compact: true, onPressed: () => _scanAgain()),
+        AppButton(label: 'Scan again', kind: ButtonKind.ghost, compact: true, onPressed: _busy ? null : () => _scanAgain()),
+        if (_discardNote != null) ...[const SizedBox(height: 8), Meta(_discardNote!)],
       ],
       if (failed || s.step.index < RegistrationStep.registering.index) ...[
         const SizedBox(height: 8),
@@ -563,7 +572,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
             const SizedBox(height: 8),
             const Meta('Your progress is saved on this phone. Retry carries on from the last saved step.'),
             const SizedBox(height: 8),
-            AppButton(label: 'Discard saved progress and start over', kind: ButtonKind.ghost, compact: true, onPressed: () => _startOver(s)),
+            AppButton(label: 'Discard saved progress and start over', kind: ButtonKind.ghost, compact: true, onPressed: _busy ? null : () => _startOver(s)),
+            if (_discardNote != null) ...[const SizedBox(height: 8), Meta(_discardNote!)],
           ],
         ] else ...[
           Text(
@@ -611,21 +621,42 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     );
   }
 
-  /// Throws away the ZKPassport proof (or the proven registration) the phone saved and registers from a new scan.
+  /// Throws away the ZKPassport proof (or the proven registration) the phone saved and registers from a new scan. A registration
+  /// transaction that may be with the node is kept (see [AztecPolls.discardPending]).
   Future<void> _scanAgain() async {
-    await widget.polls.discardPending(_poll.e3Id);
-    if (mounted) _startRegistration();
+    if (await _discard(_registration?.actionId) && mounted) _startRegistration();
   }
 
   /// Throws away what an unfinished ballot saved (the proofs, the option, the proven transaction) and votes or masks again from the start. The
-  /// staging pass it spent stays spent.
+  /// staging pass it spent stays spent. Only this ballot's own saved action goes, and nothing is started until that is settled.
   Future<void> _startOver(CastSession s) async {
-    await widget.polls.discardPending(_poll.e3Id);
-    if (!mounted) return;
+    if (!await _discard(s.actionId) || !mounted) return;
     if (s.isMask) {
       _startMask(s.maskTarget!);
     } else {
       _startCast(s.option!);
+    }
+  }
+
+  /// Removes the saved action [actionId] and returns whether it is gone. While it runs no other action can be started (the buttons are off), so
+  /// nothing starts under the removal. A transaction that may be with the node is not removed: the voter is told why, and what is saved stays.
+  Future<bool> _discard(String? actionId) async {
+    setState(() {
+      _discarding = true;
+      _discardNote = null;
+    });
+    try {
+      await widget.polls.discardPending(_poll.e3Id, actionId: actionId);
+      return true;
+    } on PollBlocked catch (blocked) {
+      if (mounted) setState(() => _discardNote = blocked.message);
+      return false;
+    } catch (cause) {
+      debugPrint('poll ${_poll.e3Id}: could not discard the saved progress: $cause');
+      if (mounted) setState(() => _discardNote = 'The saved progress could not be removed: $cause');
+      return false;
+    } finally {
+      if (mounted) setState(() => _discarding = false);
     }
   }
 

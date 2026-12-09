@@ -19,6 +19,19 @@ class _MemorySecrets implements PendingSecrets {
   Future<void> write(String key, Map<String, dynamic> secrets) async => data[key] = jsonDecode(jsonEncode(secrets)) as Map<String, dynamic>;
 }
 
+/// A store whose record writes stop (the app stopped) while [stop] is set.
+class _StopsBeforePublishing extends PendingActionStore {
+  _StopsBeforePublishing(Directory directory) : super(directory: () async => directory);
+
+  bool stop = false;
+
+  @override
+  Future<void> write(PendingAction action) {
+    if (stop) throw StateError('the app stopped');
+    return super.write(action);
+  }
+}
+
 PendingAction _again(PendingAction action) => PendingAction.fromJson(jsonDecode(jsonEncode(action.toJson())) as Map<String, dynamic>);
 
 const _now = 1000000;
@@ -242,7 +255,7 @@ void main() {
       await pending.save('7', {'option': 1}, second);
       expect(await pending.settle(first), isFalse);
       expect((await store.read('7'))?.ciphertext, '0xb');
-      expect(await secrets.read('7'), {'option': 1});
+      expect(await pending.readSecrets(second), {'option': 1});
       expect(await pending.settle(_again(second)), isTrue);
       expect(await store.read('7'), isNull);
       expect(await secrets.read('7'), isNull);
@@ -281,6 +294,65 @@ void main() {
       await pending.save('8', {'option': 2}, PendingAction(kind: PendingKind.vote, key: '8'));
       await pending.reconcile('8');
       expect(await secrets.read('8'), {'option': 2});
+    });
+
+    test('a record and its secrets stay paired while another action replaces it, whatever step the stop comes at', () async {
+      final stopping = _StopsBeforePublishing(dir);
+      final guarded = PendingActions(store: stopping, secrets: secrets);
+      final registration = PendingAction(kind: PendingKind.registration, key: '7', phase: PendingPhase.proved);
+      await guarded.save('7', {'proof': 'zk'}, registration);
+
+      // A cast replaces it; the app stops after the new secrets are kept and before the new record is published.
+      final ballot = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.proved, ciphertext: '0xb');
+      stopping.stop = true;
+      await expectLater(guarded.save('7', {'option': 1}, ballot), throwsStateError);
+      final survivor = (await store.read('7'))!;
+      expect(survivor.kind, PendingKind.registration);
+      expect(await guarded.readSecrets(survivor), {'proof': 'zk'}, reason: 'the old record still has its own secrets');
+      expect(secrets.data.length, 2, reason: 'the new secrets wait, named by no record');
+      await guarded.reconcile('7');
+      expect(secrets.data.length, 1);
+      expect(await guarded.readSecrets(survivor), {'proof': 'zk'});
+
+      // The replacement is published: the record names the new secrets, and the old ones are gone.
+      stopping.stop = false;
+      await guarded.save('7', {'option': 1}, ballot);
+      final replaced = (await store.read('7'))!;
+      expect(replaced.kind, PendingKind.vote);
+      expect(replaced.secretKey, isNot(registration.secretKey));
+      expect(await guarded.readSecrets(replaced), {'option': 1});
+      expect(secrets.data.length, 1);
+    });
+
+    test('a stop after the replacement is published leaves old secrets that no record names, and they are removed', () async {
+      final registration = PendingAction(kind: PendingKind.registration, key: '7', phase: PendingPhase.proved);
+      await pending.save('7', {'proof': 'zk'}, registration);
+      final ballot = PendingAction(kind: PendingKind.vote, key: '7', phase: PendingPhase.proved);
+      await pending.save('7', {'option': 1}, ballot);
+      // The removal of the old secrets did not happen (the app stopped): put them back.
+      await secrets.write(registration.secretKey, {'proof': 'zk'});
+      await pending.reconcile('7');
+      expect(secrets.data.keys.toList(), [ballot.secretKey]);
+    });
+
+    test('a record written before actions had an id and a secret key of their own keeps working', () async {
+      File('${dir.path}/aztec-pending.json').writeAsStringSync(
+        jsonEncode({
+          '7': {'kind': 'vote', 'key': '7', 'phase': 'proved', 'started_at': 5, 'ciphertext': '0xa'},
+        }),
+      );
+      await secrets.write('7', {'option': 2});
+      final legacy = (await store.read('7'))!;
+      expect(legacy.secretKey, '7');
+      expect(await pending.readSecrets(legacy), {'option': 2});
+      expect(legacy.isSame((await store.read('7'))!), isTrue, reason: 'it is named the same way every time it is read');
+      await pending.reconcile('7');
+      expect(await pending.readSecrets(legacy), {'option': 2});
+      // A new action replaces it and takes the other name; the legacy secrets go after the new record is published.
+      final next = PendingAction(kind: PendingKind.mask, key: '7');
+      await pending.save('7', {'option': null}, next);
+      expect(next.secretKey, isNot('7'));
+      expect(secrets.data.keys.toList(), [next.secretKey]);
     });
   });
 
