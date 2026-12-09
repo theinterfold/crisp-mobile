@@ -122,6 +122,8 @@ class DiagnosticSession extends ChangeNotifier {
     final result = await polls.withTxCheckpoints(
       pendingKey,
       () => polls.engine.call('emptyTransaction', {'checkpoint': true}, const Duration(minutes: 30)),
+      what: 'the test transaction',
+      onWait: (earlier) => _enter(DiagnosticStep.prove, 'Waiting for $earlier to be sent'),
     );
     await _sent(action, result['txHash'] as String);
   }

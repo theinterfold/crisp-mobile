@@ -138,7 +138,8 @@ let txCheckpoint = false
 const acks = new Map<number, () => void>()
 let nextCheckpoint = 1
 let checkpointsDone = 0
-const ACK_TIMEOUT_MS = 60_000
+// A phone the system froze for a while answers late; the saving is in the same process as this worker, so the wait is long.
+const ACK_TIMEOUT_MS = 10 * 60_000
 
 const base64Of = (bytes: Uint8Array): string => {
   let text = ''
@@ -164,13 +165,38 @@ async function checkpointTx(tx: any): Promise<void> {
 }
 
 /**
- * Turns the checkpoint on for one transaction command. The flag and the send mode are the worker's, not the command's, so a second
- * transaction command while one runs would save its transaction into the other's record and clear the other's checkpoint. The host runs
- * them one at a time; this makes an overlap fail instead of corrupting a checkpoint. (`ack` is not a transaction command.)
+ * Transaction commands (a registration, a vote, a mask, the diagnostic transaction) run one at a time: the checkpoint flag and the send mode
+ * are the worker's, not the command's, so two at once would save one's transaction into the other's record. A second one waits its turn, in
+ * order, and says so (`progress` phase `waiting`), instead of failing. [acquireTx] resolves when it is this command's turn and returns what
+ * ends it; a command calls that in a `finally`, so every outcome (done, failed, thrown) frees the next. (`ack` is not a transaction command.)
  */
-function beginCheckpointed(): void {
-  if (txCheckpoint) throw new Error('Another transaction is being proven and sent; this one has to wait for it')
+let txTail: Promise<void> = Promise.resolve()
+let txWaiting = 0
+let txHolder = ''
+
+async function acquireTx(who: string): Promise<() => void> {
+  const before = txTail
+  let release!: () => void
+  txTail = new Promise<void>((resolve) => (release = resolve))
+  if (txHolder || txWaiting > 0) {
+    txWaiting++
+    mark(`${who}: waiting for ${txHolder || 'an earlier transaction'} to be sent`)
+    progress('waiting', `Waiting for ${txHolder || 'an earlier transaction'} to be sent`)
+    await before
+    txWaiting--
+  }
+  txHolder = who
   txCheckpoint = true
+  mark(`${who}: its turn, the transaction lock is held`)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    txCheckpoint = false
+    txHolder = ''
+    mark(`${who}: the transaction lock is released`)
+    release()
+  }
 }
 
 /** The host saved what a `txProven` message carried. */
@@ -480,12 +506,12 @@ async function register(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
   progress('preparing', 'Preparing the registration')
-  beginCheckpointed()
+  const release = await acquireTx('your registration')
   try {
     const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
     return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
   } finally {
-    txCheckpoint = false
+    release()
   }
 }
 
@@ -576,10 +602,6 @@ const toBigints = (fields: string[]): bigint[] => fields.map((field) => BigInt(f
 async function cast(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
-  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
-  pxeTimings.simulateMs = []
-  pxeTimings.witnessMs = []
-  pxeTimings.chonkMs = []
   const attestation = args.attestation as InputAttestation
   const castArguments: CastArguments = {
     e3Id: BigInt(args.e3Id),
@@ -603,7 +625,12 @@ async function cast(args: Json): Promise<Json> {
   mark('cast: prepare')
   progress('preparing', 'Running the cast transaction in the Aztec simulator')
   // The ballot is cast once the node accepted the transaction; `confirm` follows its inclusion.
-  beginCheckpointed()
+  const release = await acquireTx('your ballot')
+  // After the wait: the figures belong to the command that runs.
+  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
+  pxeTimings.simulateMs = []
+  pxeTimings.witnessMs = []
+  pxeTimings.chonkMs = []
   sendMode.wait = 'accepted'
   const checkpointsBefore = checkpointsDone
   try {
@@ -612,7 +639,7 @@ async function cast(args: Json): Promise<Json> {
     return { ...sent, checkpointed: checkpointsDone > checkpointsBefore, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
   } finally {
     sendMode.wait = 'included'
-    txCheckpoint = false
+    release()
   }
 }
 
@@ -652,23 +679,21 @@ async function emptyTransaction(args: Json): Promise<Json> {
   const { session } = requireClient()
   const { BatchCall } = await import('@aztec-labs/aztec.js/contracts')
   const timings: Record<string, number> = {}
+  // The diagnostic action of the app (`checkpoint`): the transaction is handed to the host before it is sent and the call returns once the
+  // node accepted it, as for a vote; the host follows its inclusion with `confirm`.
+  const diagnostic = args.checkpoint === true
+  const release = diagnostic ? await acquireTx('the test transaction') : undefined
+  if (diagnostic) sendMode.wait = 'accepted'
   for (const key of Object.keys(bbCalls)) delete bbCalls[key]
   pxeTimings.simulateMs = []
   pxeTimings.witnessMs = []
   pxeTimings.chonkMs = []
-  // The diagnostic action of the app (`checkpoint`): the transaction is handed to the host before it is sent and the call returns once the
-  // node accepted it, as for a vote; the host follows its inclusion with `confirm`.
-  const diagnostic = args.checkpoint === true
-  if (diagnostic) {
-    beginCheckpointed()
-    sendMode.wait = 'accepted'
-  }
   sendMode.preSimulate = args.preSimulate === true
   const result = await timed('send_total', timings, () => new BatchCall(session.wallet, []).send({ from: session.address, fee: session.fee })).finally(() => {
     sendMode.preSimulate = false
     if (diagnostic) {
       sendMode.wait = 'included'
-      txCheckpoint = false
+      release?.()
     }
   })
   const receipt = (result as { receipt?: Json }).receipt ?? (result as Json)

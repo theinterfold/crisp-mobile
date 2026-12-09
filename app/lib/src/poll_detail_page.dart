@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'aztec/aztec_config.dart';
 import 'aztec/aztec_polls.dart';
+import 'aztec/background_work.dart';
 import 'aztec/aztec_store.dart';
 import 'aztec/pending_action.dart';
 import 'aztec/poll_models.dart';
@@ -203,7 +204,14 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     final status = _status;
     final phase = _poll.phase(_now, status);
     final (title, detail) = phaseText(_poll, phase, _now);
-    return Scaffold(
+    // Back while an action runs would drop its screen and give up the foreground service the action needs: the app goes to the background
+    // instead (Android), and the action keeps its panel and its service.
+    return PopScope(
+      canPop: !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(BackgroundService.instance.moveToBack());
+      },
+      child: Scaffold(
       body: PageFrame(
         onRefresh: _load,
         barLeading: TextButton.icon(
@@ -232,6 +240,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           _aztecPanel(status),
         ],
       ),
+    ),
     );
   }
 

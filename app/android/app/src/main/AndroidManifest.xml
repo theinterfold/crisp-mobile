@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Doze ignores wake locks and holds back the CPU and the network of an app that is not exempt from battery optimisation, foreground service or not. The app asks once, when the first vote starts. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application
         android:label="CRISP"
         android:name="${applicationName}"
@@ -61,6 +63,8 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- The ZKPassport app: the request link is opened in it by package (see PassportLinkPlugin). -->
+        <package android:name="app.zkpassport.zkpassport" />
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

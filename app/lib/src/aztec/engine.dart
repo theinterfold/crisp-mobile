@@ -240,6 +240,9 @@ class AztecEngine with WidgetsBindingObserver {
   // -----------------------------------------------------------------------------------------------------------
 
   AppLifecycleState? _lifecycle;
+
+  /// The app's lifecycle state now: the observer only hears changes, so before the first one the binding's own state is read.
+  String get _lifecycleName => (_lifecycle ?? WidgetsBinding.instance.lifecycleState)?.name ?? 'unknown';
   Timer? _watchdog;
   DateTime? _pingSent;
   var _stallLogged = false;
@@ -253,7 +256,7 @@ class AztecEngine with WidgetsBindingObserver {
     _watchdog = null;
     _pingSent = null;
     if (!on) return;
-    trace('watchdog on (app ${_lifecycle?.name ?? 'unknown'})');
+    trace('watchdog on (app $_lifecycleName)');
     _watchdog = Timer.periodic(const Duration(seconds: 5), (_) => _ping());
   }
 
@@ -264,7 +267,7 @@ class AztecEngine with WidgetsBindingObserver {
       final silent = now.difference(sent);
       if (silent >= const Duration(seconds: 10) && !_stallLogged) {
         _stallLogged = true;
-        trace('watchdog: the page has not answered for ${silent.inSeconds} s (app ${_lifecycle?.name ?? 'unknown'})');
+        trace('watchdog: the page has not answered for ${silent.inSeconds} s (app $_lifecycleName)');
       }
       return;
     }
@@ -273,10 +276,10 @@ class AztecEngine with WidgetsBindingObserver {
     call('ping', const {}, const Duration(minutes: 5)).then((answer) {
       final took = DateTime.now().difference(now);
       if (_stallLogged || took >= const Duration(seconds: 2)) {
-        trace('watchdog: the page answered after ${(took.inMilliseconds / 1000).toStringAsFixed(1)} s (page ${answer['visibility']}, app ${_lifecycle?.name ?? 'unknown'})');
+        trace('watchdog: the page answered after ${(took.inMilliseconds / 1000).toStringAsFixed(1)} s (page ${answer['visibility']}, app $_lifecycleName)');
         _lastOkLine = DateTime.now();
       } else if (DateTime.now().difference(_lastOkLine) >= const Duration(minutes: 1)) {
-        trace('watchdog: the page answers in ${took.inMilliseconds} ms (page ${answer['visibility']}, app ${_lifecycle?.name ?? 'unknown'})');
+        trace('watchdog: the page answers in ${took.inMilliseconds} ms (page ${answer['visibility']}, app $_lifecycleName)');
         _lastOkLine = DateTime.now();
       }
     }, onError: (Object _) {}).whenComplete(() {
@@ -357,8 +360,21 @@ class AztecEngine with WidgetsBindingObserver {
     _pending[id] = completer;
     if (kDebugMode) debugPrint('[engine] call #$id $cmd');
     await web.runJavaScript('window.engine.recv(${jsonEncode(jsonEncode({'id': id, 'cmd': cmd, 'args': args}))});');
+    final watch = Stopwatch()..start();
     try {
-      return await completer.future.timeout(timeout);
+      while (true) {
+        try {
+          return await completer.future.timeout(timeout);
+        } on TimeoutException {
+          // While an action (a vote, a registration) holds the app, a command that did not answer in time is not a failed command: the phone
+          // may have frozen the app in the background, and the worker goes on when it is let run. Giving up here would show a vote that is
+          // still being made as failed (and let the voter start another) while the worker still holds it. The command is waited for; the
+          // action's own steps and the trace show where it stands.
+          if (!BackgroundService.instance.active) rethrow;
+          trace('$cmd #$id: no answer after ${watch.elapsed.inSeconds} s; the action is still running, so it is waited for (app $_lifecycleName)');
+          unawaited(BackgroundService.instance.logState('$cmd #$id waiting'));
+        }
+      }
     } finally {
       _pending.remove(id);
     }
@@ -563,6 +579,7 @@ class AztecEngine with WidgetsBindingObserver {
     // A phone that locks its screen suspends the app and its WebView: the log says when that happened to a run.
     _lifecycle = state;
     trace('app ${state.name}');
+    if (BackgroundService.instance.active) unawaited(BackgroundService.instance.logState('app ${state.name}'));
     if (state != AppLifecycleState.resumed) {
       _wasBackgrounded = true;
       return;

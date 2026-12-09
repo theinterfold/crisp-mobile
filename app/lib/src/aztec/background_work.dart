@@ -74,6 +74,21 @@ class BackgroundService {
     if (_active++ == 0) onActiveChanged?.call(true);
     final running = await _invoke('begin', {'title': title, 'text': text, 'progress': percent});
     trace?.call('bg begin "$title": ${running ? 'running' : 'not available on this platform'}');
+    if (running) await logState('begin');
+  }
+
+  /// Android: what the system says about this app's right to keep running (the foreground service, the battery-optimisation exemption, Doze,
+  /// the standby bucket, the process's importance), as one line in the trace. A run that froze shows here whether the phone had put the app
+  /// to sleep.
+  Future<void> logState(String why) async {
+    try {
+      final state = await _channel.invokeMethod<String>('state');
+      if (state != null) trace?.call('bg state ($why): $state');
+    } on MissingPluginException {
+      // iOS, tests, desktop
+    } catch (error) {
+      trace?.call('bg state failed: $error');
+    }
   }
 
   /// iOS: sets the engine web view's scheduling policy to "never suspend when idle" and says what it found (see `WebViewScheduling` in BackgroundWork.swift).
@@ -86,6 +101,10 @@ class BackgroundService {
       return 'failed: $error';
     }
   }
+
+  /// Android: sends the app to the background like the Home button does, so the system's Back leaves a running action alive (finishing the
+  /// activity would end the app's engine, and with it the foreground service and the action).
+  Future<void> moveToBack() => _invoke('moveToBack', const {});
 
   Future<void> update({required String title, required String text, required int percent}) => _invoke('progress', {'title': title, 'text': text, 'progress': percent});
 

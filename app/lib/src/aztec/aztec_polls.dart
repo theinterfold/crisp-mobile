@@ -4,7 +4,6 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show Uint64List;
 import 'package:http/http.dart' as http;
-import 'package:url_launcher/url_launcher.dart';
 
 import '../crisp_server.dart';
 import '../hex.dart';
@@ -14,6 +13,7 @@ import 'aztec_config.dart';
 import 'aztec_store.dart';
 import 'background_work.dart';
 import 'engine.dart';
+import 'passport_link.dart';
 import 'pending_action.dart';
 import 'poll_models.dart';
 
@@ -292,8 +292,14 @@ class AztecPolls {
   /// One transaction command at a time: the saver, and the worker's checkpoint and send mode, belong to the command that is running, so a
   /// second one (a cast during a registration) waits for the first to end instead of saving its transaction into the other's record.
   /// The worker's `ack` is not a transaction command and is never held up by this.
-  Future<T> withTxCheckpoints<T>(String key, Future<T> Function() body) {
+  Future<T> withTxCheckpoints<T>(String key, Future<T> Function() body, {String what = 'a transaction', void Function(String waitingFor)? onWait}) {
+    final earlier = _txRunning;
+    if (earlier != null) {
+      engine.trace('$what waits for $earlier to be sent');
+      onWait?.call(earlier);
+    }
     final done = _txTail.then((_) async {
+      _txRunning = what;
       engine.onTxProven = (tx) async {
         await pending.store.writeTx(key, tx.txBase64);
         final saved = await pending.store.update(key, (action) => action.txProvenWith(tx.txHash, tx.expiresAt));
@@ -303,10 +309,40 @@ class AztecPolls {
         return await body();
       } finally {
         engine.onTxProven = null;
+        _txRunning = null;
+        engine.trace('$what: the transaction lock is released');
       }
     });
     _txTail = done.then((_) {}, onError: (Object _) {});
     return done;
+  }
+
+  /// What the transaction command that holds the one-at-a-time lock is ("your registration"), or `null`.
+  String? _txRunning;
+
+  final _ballotTails = <String, Future<void>>{};
+  final _ballotRunning = <String>{};
+
+  /// Runs [body] (a whole vote or mask of the poll [key]) after the earlier one of the same poll has ended. Two ballots of one poll never run
+  /// together: a second started while the first is still being made or sent (the first looked stopped, the voter pressed vote again) waits,
+  /// then reads the saved state the first left, so it carries on from it (or only follows its transaction) and never proves and sends a second
+  /// ballot beside it. [onWait] is told when it has to wait.
+  Future<T> afterEarlierBallot<T>(String key, Future<T> Function() body, {void Function()? onWait}) {
+    if (_ballotRunning.contains(key)) {
+      engine.trace('a ballot of poll $key waits for the earlier one of the same poll');
+      onWait?.call();
+    }
+    _ballotRunning.add(key);
+    final earlier = _ballotTails[key] ?? Future.value();
+    final done = earlier.then((_) => body());
+    final tail = done.then((_) {}, onError: (Object _) {});
+    _ballotTails[key] = tail;
+    return done.whenComplete(() {
+      if (identical(_ballotTails[key], tail)) {
+        _ballotTails.remove(key);
+        _ballotRunning.remove(key);
+      }
+    });
   }
 
   Future<void> _txTail = Future.value();
@@ -638,11 +674,11 @@ class RegistrationSession extends ChangeNotifier {
     return true;
   }
 
-  /// Opens the request in the ZKPassport app (a universal link), or in the browser when the app is not installed.
+  /// Opens the request in the ZKPassport app, or in the browser when the app cannot take it (see [PassportLauncher]).
   Future<bool> openPassportApp() async {
     final link = url;
     if (link == null) return false;
-    return launchUrl(Uri.parse(link), mode: LaunchMode.externalApplication).catchError((_) => false);
+    return await PassportLauncher(trace: _polls.engine.trace).open(link) != PassportLaunch.failed;
   }
 
   void _onPassport(Map<String, dynamic> event) {
@@ -665,6 +701,7 @@ class RegistrationSession extends ChangeNotifier {
   }
 
   static String _progressText(EngineProgress p) => switch (p.phase) {
+        'waiting' => p.detail ?? 'Waiting for an earlier transaction to be sent',
         'preparing' => 'Running the transaction in the Aztec simulator',
         'proving' => 'Proving the transaction with native Barretenberg',
         'sending' => 'Sending the transaction to Aztec and waiting for a block',
@@ -706,6 +743,8 @@ class RegistrationSession extends ChangeNotifier {
           },
           const Duration(minutes: 20),
         ),
+        what: 'your registration',
+        onWait: (earlier) => _set(RegistrationStep.registering, 'Waiting for $earlier to be sent'),
       );
       txHash = result['txHash'] as String;
       debugPrint('[polls] registered: tx $txHash (${result['timings']}, pxe ${result['pxe']})');
@@ -928,7 +967,11 @@ class CastSession extends ChangeNotifier {
     try {
       for (var attempt = 1;; attempt++) {
         try {
-          await _run();
+          await _polls.afterEarlierBallot(
+            _pendingKey,
+            _run,
+            onWait: () => _enter(step, 'Waiting for your earlier ${isMask ? 'mask' : 'ballot'} on this poll to finish'),
+          );
           break;
         } on EngineRestarted catch (restarted) {
           // The system took the engine's WebView back: a new engine starts and the run continues from its last saved step.
@@ -1326,6 +1369,8 @@ class CastSession extends ChangeNotifier {
         },
         const Duration(minutes: 30),
       ),
+      what: isMask ? 'your mask' : 'your ballot',
+      onWait: (earlier) => _enter(CastStep.transaction, 'Waiting for $earlier to be sent'),
     );
     timings['transaction'] = watch.elapsedMilliseconds;
     if (result['checkpointed'] != true) polls.engine.trace('WARNING the proven transaction was sent without being saved first; a stop now cannot be resumed safely');
