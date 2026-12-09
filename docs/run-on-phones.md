@@ -201,3 +201,188 @@ for memory, even at 4 GB.
 
 Mac (M-series, 30 threads, other jobs running): insecure-64 Merkle base 1.1 s, peak 1.05 GB;
 secure-8192 on-chain full 12 to 24 s, peak 5.4 GB.
+
+## Background work and resume
+
+A vote, a mask or a registration takes minutes. While one runs, the app must keep working when the
+user switches apps or locks the screen, and when the system stops it anyway the action must carry
+on from its last step, not from zero.
+
+**Keep running.** `ActionHold` (`app/lib/src/aztec/background_work.dart`) keeps the screen on and
+asks the platform for background time while an action runs, with the action's steps as progress:
+
+| | What | Where |
+|---|---|---|
+| iOS 26+ | `BGContinuedProcessingTask` (identifier `com.theinterfold.crisp.action.<uuid>`, wildcard in `BGTaskSchedulerPermittedIdentifiers`). The system shows the title and progress. Needs no capability or entitlement, so a free Apple ID can sign it | `ios/Runner/BackgroundWork.swift` |
+| iOS before 26 | `beginBackgroundTask` (about 30 s of grace), also taken on iOS 26 until the continued task starts | same |
+| iOS web view | `WKPreferences.inactiveSchedulingPolicy = .none` on the engine's web view (iOS 17+), applied to the web view found in the window and read back; the app trace says what it found | same |
+| Android | Foreground service of type `dataSync` with a progress notification, a partial wake lock and a keep-alive for the engine's WebView (renderer priority, `resumeTimers`) | `android/app/src/main/kotlin/…/BackgroundWork*.kt`, `WebViewKeepAlive.kt` |
+
+The trace ("Copy timings", or `adb logcat -s flutter` in a `DIAG_ACTION` build) has `bg …` lines from
+the platform, `app paused/resumed` from the lifecycle, the page's `visibilitychange`, `freeze` and
+`main thread stalled` lines, the worker's `event loop stalled` lines, and a watchdog: while an action
+runs the host pings the engine page every 5 s and logs when it answered late (`the page answered after
+N s`) or not at all for 10 s (`the page has not answered for N s`). A page that WebKit suspended
+answers nothing until the app is in the foreground again.
+
+**Resume.** Each step that finishes is saved before the next begins (`pending_action.dart`):
+
+```text
+vote / mask   proofs ─► staging pass #n ─► attestation ─► proven tx + hash ─► node accepted ─► receipt
+registration  ZKPassport proof ─► proven tx + hash ─► node accepted ─► receipt
+```
+
+- The ballot's proofs, the option of an unfinished vote and the ZKPassport proof are secret: while
+  the action is pending they are kept in the platform keystore (Keychain, Android Keystore; on iOS
+  readable after the first unlock, so a locked phone can still save a step), never in a plain pending
+  file. Once the node accepts a ballot, the phone's own history of it (`aztec-polls.json`: the vote,
+  its option, its outcome) is a plain file, as it was before background work. The ciphertext, the
+  attestation, the staging counter, the proven transaction and its hash are public and are kept in
+  `aztec-pending.json` and `aztec-pending-tx-<poll>.b64`. A registration receipt that says included
+  deletes all of it. One that says failed keeps the saved record and the ZKPassport proof, and the
+  next attempt resumes from that proof without a new scan. For a vote or a mask, a receipt that says
+  included or failed deletes all of it.
+- The staging counter a ballot uses is written before the staging request. The server refuses any
+  second use of a tag, so: a saved attestation that is still valid is reused with no request; a
+  counter saved without an attestation is tried once more, and "already used" from the server means
+  spent, so the next counter is taken; an expired attestation means a spent pass, so the next
+  counter is taken and staged. Spent passes are recorded in the ballot's record (`spent_passes`).
+- The staging request has a 60 s deadline covering the server's headers and body (`deadline-fetch.ts`), because a
+  held action never abandons a command and the staging client sets none. With no complete answer it is
+  asked once more with the same pass: if the server had accepted the first, it answers "already used",
+  which is a spent pass (the next counter is taken, as above). A second missing answer fails the step,
+  and Try again resumes from the saved counter.
+- The worker hands every proven transaction to the host and waits for its `ack` before sending it, so
+  the hash is on disk before the node can have seen the transaction.
+- On resume the node's receipt decides: a transaction the node knows is only followed. One it does
+  not know is sent again while it can still be mined. It is replaced (a new one is proven from the
+  saved proofs and attestation) only when it can no longer reach a block: its include-by time is
+  past, or the node answered the send with a refusal. A refusal is an answer of the node itself: a
+  JSON error (HTTP 4xx, or an HTTP 200 with an error). A send that got no answer from the node (a
+  timeout, a lost connection) or only a gateway's (HTTP 5xx, 408 or 429, or any body that is not
+  JSON, such as a bare `Bad Gateway`) leaves it `uncertain`: the node is asked again until the
+  transaction is known or expired. A transaction the node accepted is never sent again.
+- A cleanup that is cut short never loses the reference to a sent transaction: the record goes
+  before the secrets, a transaction file no record names is removed, and a receipt settles only the
+  action it belongs to (a registration's receipt never removes a ballot that began under the same
+  poll, and a late registration receipt that says failed resets only the registration's own record).
+- Each saved action has an id, and its secrets are kept under a name its record gives
+  (`pending_secret_v1_<poll>` or `…_<poll>.next`, alternating). A new action's secrets are written
+  first, then its record names them, then the old secrets are removed, so a stop at any point leaves
+  a record with its own secrets. Secrets no record names are removed when the poll opens.
+- One transaction command (register, cast, the diagnostic) runs at a time. The host gives each its
+  action's id, the worker puts that id on every checkpoint, and the host saves a checkpoint (the
+  transaction and its hash in one write) only while the record on disk is still that action's. A
+  checkpoint of another action (the command of an action that timed out in the app and still runs in
+  the worker) is refused: it is not saved and not acknowledged (the worker is told, and does not send
+  it). The acknowledgment goes only to the engine that made the checkpoint. A resend on resume goes
+  through a client of its own that does not checkpoint, so it never lands in another action's record.
+- "Discard saved progress" (and "Scan again") removes the saved action only when no transaction hash
+  was saved, or when the node says that transaction can no longer be mined (past its include-by time,
+  or refused). While the node has it, does not say, or cannot be reached, nothing is removed and the
+  panel says why: that hash may be the only reference to a transaction the node accepted. It removes
+  only the action the panel shows, and no other action can start while it runs.
+- The WebView process ending (iOS memory pressure or a crash while suspended) fails the running
+  command with `EngineRestarted`; the action starts a new engine and resumes from its saved step.
+- A registration waiting for the ZKPassport proof cannot survive an engine restart (the request lives
+  in the page): it says so and the voter scans again. After the proof arrived it is kept.
+
+### Test script: iPhone (iOS 26+)
+
+Build and install: `cd app && ../scripts/build-web.sh && flutter build ios --release`, then
+`xcrun devicectl device install app --device <udid> build/ios/iphoneos/Runner.app` (or
+`flutter run --release -d <iphone-id>`). Open a poll with a registered slot.
+
+1. Lock the screen mid-action: start a vote, lock the phone for 60 s, unlock, wait for the end,
+   tap **Copy timings**, paste it.
+2. Switch apps mid-action: start a vote, go to the home screen or another app for 60 s, come back.
+3. Mask the same way (**Mask my own ballot**).
+4. Kill mid-action: start a vote, swipe the app away from the app switcher when the step is
+   "Aztec transaction", open the app, open the poll: the panel says "Resuming your vote…".
+
+Look for, in the timings:
+
+- `bg continued processing task started`: the system accepted the task. A Live Activity with the
+  step shows on the Lock Screen and in the Dynamic Island. `bg continued processing task refused`
+  or `launch handler registered: no` means the identifier or the task request was rejected.
+- `web view scheduling policy: <n> web view(s): suspend -> none`.
+- `app inactive`, `app paused`, then `app resumed` about 60 s later. Between them:
+  `watchdog: the page answered after …` (or nothing): if the page answers every 5 s while the app
+  is paused, the engine kept working in the background. `page has not answered for 10 s` and then a
+  `watchdog: the page answered after 58 s` right after `app resumed` means WebKit suspended the
+  engine's WebContent process even with the task and the policy: the PXE must move out of the web
+  view for background execution.
+- `page: visibilitychange -> hidden`, `freeze`, `pagehide` lines in the same window say the same.
+- `worker: event loop stalled N s, ended …` right after `app resumed`: a suspended worker.
+- `bg expired: …`: the system took the time back; the step list must then show
+  "Resuming…" next time with `resume: vote at …` lines and no new `staging pass`.
+- Per-step times: the proof steps must not be much longer than in a foreground run.
+
+### Test script: Android emulator (arm64, API 30+, no registered slot needed)
+
+The vote needs a registered slot (ZKPassport), which an emulator cannot make. The diagnostic action
+sends an empty Aztec transaction (sync, simulate, native ClientIVC proof, send, receipt) through
+the same background and resume machinery. It is not in the release UI: it needs
+`--dart-define=DIAG_ACTION=true` (the panel on the poll list and the trace in logcat) and
+`AUTO_DIAG=true` (starts it at launch when none is saved; a saved one always resumes).
+
+```sh
+export PATH="$HOME/.cargo/bin:$HOME/development/flutter/bin:$PATH"
+export ANDROID_HOME="$HOME/Library/Android/sdk"; ADB="$ANDROID_HOME/platform-tools/adb"
+cd ~/Documents/zk/crisp-mobile/app && ../scripts/build-web.sh
+flutter build apk --release --target-platform android-arm64 --dart-define=DIAG_ACTION=true --dart-define=AUTO_DIAG=true
+$ADB install -r build/app/outputs/flutter-apk/app-release.apk
+APP=com.theinterfold.crisp
+$ADB shell pm grant $APP android.permission.POST_NOTIFICATIONS
+# A new process for every scenario (the saved record, which C and D need, is kept: no `pm clear`)
+start() { $ADB shell am force-stop $APP; $ADB logcat -c; $ADB shell am start -n $APP/.MainActivity; }
+wait_for() { $ADB logcat -v time -s flutter | grep -m1 -E "$1"; }   # blocks until the line shows
+finish() { wait_for "diagnostic: Included in block"; }   # the transaction reached its receipt
+```
+
+A. Home button mid-proof:
+
+```sh
+start; wait_for "diagnostic: Simulating, proving"
+$ADB shell input keyevent KEYCODE_HOME; sleep 60
+$ADB shell dumpsys activity services $APP | grep -i -B1 -A3 BackgroundWorkService   # isForeground=true
+$ADB shell dumpsys notification --noredact | grep -A6 "Aztec test transaction"        # the progress notification
+$ADB shell am start -n $APP/.MainActivity; finish
+$ADB logcat -d -v time -s flutter | grep -E "\[trace\]" > /tmp/diag-home.txt
+```
+
+B. Screen off mid-proof (same, with the power key):
+
+```sh
+start; wait_for "diagnostic: Simulating, proving"
+$ADB shell input keyevent 26; sleep 60                       # screen off
+$ADB shell input keyevent 26; $ADB shell input keyevent 82   # on, unlock
+finish; $ADB logcat -d -v time -s flutter | grep "\[trace\]" > /tmp/diag-screen.txt
+```
+
+C. Stop the app after the proven transaction was saved, then resume:
+
+```sh
+start; wait_for "checkpoint: the proven transaction"
+$ADB shell am force-stop $APP; sleep 5
+start; finish
+$ADB logcat -d -v time -s flutter | grep "\[trace\]" > /tmp/diag-resume.txt
+```
+
+D. Stop it during the proof (before the checkpoint): same as C with
+`wait_for "diagnostic: Simulating, proving"`, then `start; finish`. It proves again (nothing was saved
+but the record).
+
+Run the scenarios one after the other, each to its `finish`. `start` keeps the saved record, so a
+transaction still waiting for its receipt would be resumed by the next scenario, which then skips the
+proving step its `wait_for` expects. Only the interruption and the restart inside C and D are left
+unfinished on purpose, and the restart ends in `finish`.
+
+Look for in the files: `bg begin "Aztec test transaction": running`, `watchdog on`, `app paused`
+… `app resumed`, `watchdog:` lines (see the iPhone list), `checkpoint: the proven transaction 0x… (N KB)
+is saved`, a final `diagnostic: Included in block N`. In C: `resume: diagnostic transaction at
+txProven`, then `resume: transaction 0x… is known` (the node has it: no second send) or `is sent`
+(the node did not have it: sent again) or `is expired` followed by `proving a new one`. The test
+passes when the action ends in "Included in block" without a second Aztec transaction for the
+same record. Vote, mask and registration resume on Android stay untested until a real phone has a
+registered slot.

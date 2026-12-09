@@ -12,6 +12,8 @@ import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type H
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
 import { perfMark, perfSince, recordRetry, recordRpc, recordSync, startLagSampler } from './perf'
+import { deadlineFetch, retryOnNoAnswer } from './deadline-fetch'
+import { refusedByNode, trackingFetch } from './node-answer'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -124,9 +126,117 @@ const cachedInstances = <T extends object>(node: T): T => {
   return new Proxy(node, { get: (target, property, receiver) => (property === 'getContract' ? cached : Reflect.get(target, property, receiver)) })
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The proven transaction is handed to the host before it is sent
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * A transaction of a vote, a mask or a registration takes minutes to prove, and the app can be stopped at any time. So between "proven" and
+ * "sent" the worker gives the host the transaction (with its hash and include-by time) and waits for the host's `ack` once it has written it
+ * down. A restart then knows the hash before the node could have seen the transaction: it never sends a second one for the same action, and it
+ * can send the proven one again if the node did not get it (`resumeTx`).
+ */
+let txCheckpoint = false
+const acks = new Map<number, { resolve: () => void; reject: (error: Error) => void }>()
+let nextCheckpoint = 1
+let checkpointsDone = 0
+// A phone the system froze for a while answers late; the saving is in the same process as this worker, so the wait is long.
+const ACK_TIMEOUT_MS = 10 * 60_000
+
+const base64Of = (bytes: Uint8Array): string => {
+  let text = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(text)
+}
+const bytesOf = (base64: string): Uint8Array => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+
+async function checkpointTx(tx: any): Promise<void> {
+  const id = nextCheckpoint++
+  const hash = tx.getTxHash().toString()
+  const acked = new Promise<void>((resolve, reject) => {
+    acks.set(id, { resolve, reject })
+    setTimeout(() => {
+      if (acks.delete(id)) reject(new Error('The app did not confirm that it saved the proven transaction, so it was not sent'))
+    }, ACK_TIMEOUT_MS)
+  })
+  mark('checkpoint: the proven transaction goes to the host')
+  post({ type: 'txProven', id, actionId: txAction, txHash: hash, expirationTimestamp: String(tx.data.expirationTimestamp), tx: base64Of(tx.toBuffer()) })
+  await acked
+  checkpointsDone++
+  mark('checkpoint: the host saved the transaction')
+}
+
+/**
+ * Transaction commands (a registration, a vote, a mask, the diagnostic transaction) run one at a time: the checkpoint flag and the send mode
+ * are the worker's, not the command's, so two at once would save one's transaction into the other's record. A second one waits its turn, in
+ * order, and says so (`progress` phase `waiting`), instead of failing. [acquireTx] resolves when it is this command's turn and returns what
+ * ends it; a command calls that in a `finally`, so every outcome (done, failed, thrown) frees the next. (`ack` is not a transaction command.)
+ */
+let txTail: Promise<void> = Promise.resolve()
+let txWaiting = 0
+let txHolder = ''
+/** The action the command that holds the lock works for (its `actionId` argument): its checkpoints carry it, so the host saves them for it. */
+let txAction: string | undefined
+
+async function acquireTx(who: string, actionId?: string): Promise<() => void> {
+  const before = txTail
+  let release!: () => void
+  txTail = new Promise<void>((resolve) => (release = resolve))
+  if (txHolder || txWaiting > 0) {
+    txWaiting++
+    mark(`${who}: waiting for ${txHolder || 'an earlier transaction'} to be sent`)
+    progress('waiting', `Waiting for ${txHolder || 'an earlier transaction'} to be sent`)
+    await before
+    txWaiting--
+  }
+  txHolder = who
+  txAction = actionId
+  txCheckpoint = true
+  mark(`${who}: its turn, the transaction lock is held`)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    txCheckpoint = false
+    txAction = undefined
+    txHolder = ''
+    mark(`${who}: the transaction lock is released`)
+    release()
+  }
+}
+
+/** The host saved what a `txProven` message carried: the transaction may be sent. */
+async function ack(args: Json): Promise<Json> {
+  const waiting = acks.get(args.id)
+  acks.delete(args.id)
+  waiting?.resolve()
+  return { ok: true }
+}
+
+/** The host did not save what a `txProven` message carried (it belongs to no action the host holds): the transaction is not sent. */
+async function nack(args: Json): Promise<Json> {
+  const waiting = acks.get(args.id)
+  acks.delete(args.id)
+  waiting?.reject(new Error('The app did not save the proven transaction (it belongs to no action it holds), so it was not sent'))
+  return { ok: true }
+}
+
+/** The node client with a `sendTx` that first checkpoints the transaction (while [txCheckpoint] is on). */
+const checkpointSends = <T extends object>(node: T): T =>
+  new Proxy(node, {
+    get(target, property, receiver) {
+      const value = Reflect.get(target, property, receiver)
+      if (property !== 'sendTx' || typeof value !== 'function') return value
+      return async (tx: unknown, ...rest: unknown[]) => {
+        if (txCheckpoint) await checkpointTx(tx)
+        return value.call(target, tx, ...rest)
+      }
+    },
+  })
+
 const getNode = () =>
   (nodePromise ??= import('@aztec-labs/aztec.js/node').then(({ createAztecNodeClient }) =>
-    timeNodeCalls(cachedInstances(createAztecNodeClient(config!.nodeUrl, { fetch: nodeFetch as never }))),
+    checkpointSends(timeNodeCalls(cachedInstances(createAztecNodeClient(config!.nodeUrl, { fetch: nodeFetch as never })))),
   ))
 
 async function init(args: Json): Promise<Json> {
@@ -410,8 +520,13 @@ async function register(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
   progress('preparing', 'Preparing the registration')
-  const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
-  return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+  const release = await acquireTx('your registration', args.actionId)
+  try {
+    const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
+    return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+  } finally {
+    release()
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -443,6 +558,9 @@ async function isSignedBy(digest: Hex, compact: Hex, signer: Address): Promise<b
   }
   return false
 }
+
+/** How long the CRISP server has to answer a staging request completely (headers and body) before it is asked once more. */
+const STAGING_DEADLINE_MS = 60_000
 
 /**
  * The staging pass (an anonymous, rate-limited ticket proving the sender holds a registered slot key) and the server's availability
@@ -480,7 +598,15 @@ async function stage(args: Json): Promise<Json> {
 
   mark('stage: send the ciphertext to the CRISP server')
   progress('staging', 'Staging the encrypted ballot with the CRISP server')
-  const attestation: InputAttestation = await timed('stage_input', timings, () => stageInput(args.serverUrl, { ...staged, stagingPass }))
+  // A deadline on the whole answer (headers and body), and one retry of the same request when none came: a request that timed out may have
+  // been accepted, and the retry then gets "already used" for the same pass, which the host takes as a spent pass (it takes the next counter).
+  const stagingFetch = deadlineFetch(STAGING_DEADLINE_MS)
+  const attestation: InputAttestation = await timed('stage_input', timings, () =>
+    retryOnNoAnswer(
+      () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
+      (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
+    ),
+  )
 
   // Each part after the server's answer is timed on its own: a phone showed 30 s here while the server answered in under a second.
   mark('stage: check the attestation')
@@ -501,10 +627,6 @@ const toBigints = (fields: string[]): bigint[] => fields.map((field) => BigInt(f
 async function cast(args: Json): Promise<Json> {
   const { client } = requireClient()
   const timings: Record<string, number> = {}
-  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
-  pxeTimings.simulateMs = []
-  pxeTimings.witnessMs = []
-  pxeTimings.chonkMs = []
   const attestation = args.attestation as InputAttestation
   const castArguments: CastArguments = {
     e3Id: BigInt(args.e3Id),
@@ -528,12 +650,21 @@ async function cast(args: Json): Promise<Json> {
   mark('cast: prepare')
   progress('preparing', 'Running the cast transaction in the Aztec simulator')
   // The ballot is cast once the node accepted the transaction; `confirm` follows its inclusion.
+  const release = await acquireTx('your ballot', args.actionId)
+  // After the wait: the figures belong to the command that runs.
+  for (const key of Object.keys(bbCalls)) delete bbCalls[key]
+  pxeTimings.simulateMs = []
+  pxeTimings.witnessMs = []
+  pxeTimings.chonkMs = []
   sendMode.wait = 'accepted'
+  const checkpointsBefore = checkpointsDone
   try {
     const sent = await timed('cast_total', timings, () => client.cast(castArguments))
-    return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+    // False would mean the transaction reached the node without the host saving it first (the host warns).
+    return { ...sent, checkpointed: checkpointsDone > checkpointsBefore, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
   } finally {
     sendMode.wait = 'included'
+    release()
   }
 }
 
@@ -573,12 +704,23 @@ async function emptyTransaction(args: Json): Promise<Json> {
   const { session } = requireClient()
   const { BatchCall } = await import('@aztec-labs/aztec.js/contracts')
   const timings: Record<string, number> = {}
+  // The diagnostic action of the app (`checkpoint`): the transaction is handed to the host before it is sent and the call returns once the
+  // node accepted it, as for a vote; the host follows its inclusion with `confirm`.
+  const diagnostic = args.checkpoint === true
+  const release = diagnostic ? await acquireTx('the test transaction', args.actionId) : undefined
+  if (diagnostic) sendMode.wait = 'accepted'
   for (const key of Object.keys(bbCalls)) delete bbCalls[key]
   pxeTimings.simulateMs = []
   pxeTimings.witnessMs = []
   pxeTimings.chonkMs = []
   sendMode.preSimulate = args.preSimulate === true
-  const result = await timed('send_total', timings, () => new BatchCall(session.wallet, []).send({ from: session.address, fee: session.fee })).finally(() => (sendMode.preSimulate = false))
+  const result = await timed('send_total', timings, () => new BatchCall(session.wallet, []).send({ from: session.address, fee: session.fee })).finally(() => {
+    sendMode.preSimulate = false
+    if (diagnostic) {
+      sendMode.wait = 'included'
+      release?.()
+    }
+  })
   const receipt = (result as { receipt?: Json }).receipt ?? (result as Json)
   return {
     txHash: receipt.txHash?.toString(),
@@ -587,6 +729,57 @@ async function emptyTransaction(args: Json): Promise<Json> {
     timings,
     pxe: { ...pxeTimings },
     bbCalls: JSON.parse(JSON.stringify(bbCalls)),
+  }
+}
+
+const EXPIRY_MARGIN_SECONDS = 120
+
+/**
+ * A transaction this phone proved before it was stopped (`txProven`): what to do with it now. The node's receipt decides first: a
+ * transaction it knows (waiting or mined) is only followed, never sent again and never replaced by another proof, or the voter would get a
+ * second ballot. A transaction it does not know is sent again while it can still be mined. A receipt call that fails says nothing, so it
+ * throws and the host asks again.
+ *
+ * A transaction is replaced only when it cannot reach a block any more: its include-by time is past (with a margin for block times) or the
+ * node answered the send with a refusal. Until then a node that does not show it only means it did not show it yet (a send whose answer
+ * was lost, a transaction still travelling between nodes), so the state is `uncertain` and the host asks again later.
+ *
+ * Answers: `known` (follow it), `sent` (the node accepted it now), `uncertain` (neither follow nor replace yet), `expired` (prove a new
+ * one: it can no longer be mined) and `rejected` (the node refused it, and the host proves a new one).
+ */
+async function resumeTx(args: Json): Promise<Json> {
+  const { Tx, TxHash } = await import('@aztec-labs/stdlib/tx')
+  const node = await getNode()
+  const hash = TxHash.fromString(args.txHash as string)
+  if (!(await node.getTxReceipt(hash)).isDropped()) return { state: 'known' }
+  let tx: InstanceType<typeof Tx> | undefined
+  if (args.tx) {
+    const kept = Tx.fromBuffer(bytesOf(args.tx as string) as never)
+    if (kept.getTxHash().toString() === hash.toString()) tx = kept
+  }
+  const expiresAt = tx ? Number(tx.data.expirationTimestamp) : typeof args.expiresAt === 'number' ? args.expiresAt : undefined
+  const now = Math.floor(Date.now() / 1000)
+  if (expiresAt === undefined) return { state: 'expired', error: 'neither the proven transaction nor its include-by time was kept' }
+  if (now > expiresAt + EXPIRY_MARGIN_SECONDS) return { state: 'expired', error: `the transaction's include-by time (${expiresAt}) is past (now ${now})` }
+  if (!tx) return { state: 'uncertain', error: `the proven transaction was not kept; waiting for its include-by time (${expiresAt})` }
+  // The send goes through a client of its own, not the shared one: the shared client checkpoints every `sendTx` into the action that holds
+  // the transaction lock now, and this transaction is already saved (it belongs to the action that asked, not to that one). The client also
+  // records what the node's HTTP endpoint answered, which decides what a failed send means.
+  const { createAztecNodeClient } = await import('@aztec-labs/aztec.js/node')
+  const transport = trackingFetch()
+  const sender = createAztecNodeClient(config!.nodeUrl, { fetch: transport.fetch as never })
+  try {
+    await sender.sendTx(tx)
+    return { state: 'sent' }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    // A node that already has the transaction refuses it as a duplicate; its receipt says so.
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    if (!(await node.getTxReceipt(hash)).isDropped()) return { state: 'known' }
+    // Only an answer of the node that refuses the transaction replaces it. A send that got no answer (no connection, a timeout, a gateway
+    // error with no JSON body) may have arrived: it is not replaced before the transaction can no longer be mined.
+    if (refusedByNode(transport.answer())) return { state: 'rejected', error: message }
+    return { state: 'uncertain', error: message }
   }
 }
 
@@ -609,6 +802,9 @@ const commands: Record<string, (args: Json) => Promise<Json>> = {
   stage,
   cast,
   confirm,
+  resumeTx,
+  ack,
+  nack,
   emptyTransaction,
   stop,
 }
@@ -650,7 +846,7 @@ function start() {
   self.onmessage = async (event: MessageEvent<{ id: number; cmd: string; args?: Json }>) => {
     const { id, cmd, args } = event.data
     const t0 = performance.now()
-    const quiet = cmd === 'roundLogs' || cmd === 'confirm'
+    const quiet = cmd === 'roundLogs' || cmd === 'confirm' || cmd === 'ack' || cmd === 'nack'
     const perfFrom = perfMark()
     // The trace says which command a failure belongs to; the poll refresh would only crowd it.
     if (!quiet) mark(`command ${cmd} started`)

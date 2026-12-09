@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'aztec/aztec_polls.dart';
 import 'aztec/poll_models.dart';
+import 'diagnostic_panel.dart';
 import 'poll_detail_page.dart';
 import 'ui/errors.dart';
 import 'ui/format.dart';
@@ -130,6 +131,11 @@ class _PollsPageState extends State<PollsPage> {
           eyebrow: 'CRISP Signal',
           subtitle: 'Secret-ballot signalling for verified people. Each eligible passport or national ID casts one encrypted vote; only the final tally is ever decrypted.',
         ),
+        // Debug builds only (`--dart-define=DIAG_ACTION=true`): an empty Aztec transaction through the background and resume machinery.
+        if (const bool.fromEnvironment('DIAG_ACTION')) ...[
+          DiagnosticPanel(polls: widget.polls),
+          const SizedBox(height: 16),
+        ],
         if (_error != null) ...[
           Notice(error: _errorFor(_error!), onRetry: _load),
           const SizedBox(height: 12),

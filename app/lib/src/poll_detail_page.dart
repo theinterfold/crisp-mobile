@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'aztec/aztec_config.dart';
 import 'aztec/aztec_polls.dart';
+import 'aztec/background_work.dart';
 import 'aztec/aztec_store.dart';
+import 'aztec/pending_action.dart';
 import 'aztec/poll_models.dart';
 import 'ui/errors.dart';
 import 'ui/format.dart';
@@ -44,7 +46,13 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
 
   AztecPollConfig get _config => widget.polls.config;
   int get _now => DateTime.now().millisecondsSinceEpoch ~/ 1000;
-  bool get _busy => (_registration?.active ?? false) || (_cast?.active ?? false) || (_mask?.active ?? false);
+  bool get _busy => (_registration?.active ?? false) || (_cast?.active ?? false) || (_mask?.active ?? false) || _discarding;
+
+  /// A saved action is being removed (see [_discard]): no other action starts until it is done.
+  bool _discarding = false;
+
+  /// Why the saved action was kept when the voter asked to discard it.
+  String? _discardNote;
 
   @override
   void initState() {
@@ -77,12 +85,10 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       final poll = await polls.loadRound(_poll.e3Id, withScope: true);
       final status = await polls.roundStatus(poll);
       final memory = await polls.memory.read(poll.e3Id);
-      // Ballots no receipt has settled (the app was closed after the node accepted them) are followed again.
-      if (memory.pendingVotes.isNotEmpty) {
-        unawaited(polls.resumeConfirmations(poll.e3Id, memory).then((_) {
-          if (mounted) unawaited(_load());
-        }));
-      }
+      // Ballots no receipt has settled (the app was closed after the node accepted them), votes and masks alike, are followed again.
+      unawaited(polls.resumeConfirmations(poll.e3Id).then((followed) {
+        if (followed > 0 && mounted) unawaited(_load());
+      }).catchError((Object cause) => debugPrint('poll ${poll.e3Id}: could not follow its saved ballots: $cause')));
       final slot = await polls.secrets.slotKey(poll.e3Id);
       if (!mounted) return;
       setState(() {
@@ -92,6 +98,11 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         _slot = slot;
         _error = null;
       });
+      // An action the system stopped (the app was closed, the engine's process was taken back) continues from its last saved step. Inside the
+      // error boundary, and before the automatic registration below: a failed read shows as a load error and is tried again on refresh.
+      await _resumeSaved(poll);
+      // The voter may have left while the saved action was read: nothing below touches a page that is gone.
+      if (!mounted) return;
       // `--dart-define=AUTO_REGISTER=true` starts the registration once the poll is loaded (simulator tests).
       if (const bool.fromEnvironment('AUTO_REGISTER') && _registration == null && !_registered) _startRegistration();
     } catch (e) {
@@ -116,7 +127,17 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
 
   void _startCast(int option) {
     _cast?.dispose();
-    final session = widget.polls.cast(_poll, option)..addListener(_onSession);
+    _runCast(widget.polls.cast(_poll, option));
+  }
+
+  /// Adds a mask (an empty ballot) to a registered slot: this phone's own, or a random one.
+  void _startMask(MaskTarget target) {
+    _mask?.dispose();
+    _runMask(widget.polls.mask(_poll, target));
+  }
+
+  void _runCast(CastSession session) {
+    session.addListener(_onSession);
     setState(() {
       _cast = session;
       _selected = null;
@@ -131,10 +152,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     }));
   }
 
-  /// Adds a mask (an empty ballot) to a registered slot: this phone's own, or a random one.
-  void _startMask(MaskTarget target) {
-    _mask?.dispose();
-    final session = widget.polls.mask(_poll, target)..addListener(_onSession);
+  void _runMask(CastSession session) {
+    session.addListener(_onSession);
     setState(() => _mask = session);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final panel = _maskKey.currentContext;
@@ -144,6 +163,39 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       if (session.error == null) HapticFeedback.mediumImpact();
       return _load();
     }));
+  }
+
+  var _resumeChecked = false;
+
+  /// A session the voter or the recovery owns: set while the saved action is read, so that what the voter starts meanwhile is not replaced.
+  bool get _hasSession => _busy || _registration != null || _cast != null || _mask != null;
+
+  /// Continues the unfinished registration, vote or mask of the poll that the phone saved, once per visit (a failed check is tried again).
+  Future<void> _resumeSaved(Poll poll) async {
+    if (_resumeChecked || _hasSession) return;
+    _resumeChecked = true;
+    try {
+      final saved = await widget.polls.pending.store.read('${poll.e3Id}');
+      // Every await below can end with the voter having started an action: a session that exists now is not replaced.
+      if (saved == null || !mounted || _hasSession) return;
+      if (saved.kind == PendingKind.registration) {
+        _startRegistration();
+        return;
+      }
+      final session = await widget.polls.resumeCast(poll);
+      if (session == null || !mounted || _hasSession) {
+        session?.dispose();
+        return;
+      }
+      if (session.isMask) {
+        _runMask(session);
+      } else {
+        _runCast(session);
+      }
+    } catch (_) {
+      _resumeChecked = false;
+      rethrow;
+    }
   }
 
   void _onSession() {
@@ -160,7 +212,14 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     final status = _status;
     final phase = _poll.phase(_now, status);
     final (title, detail) = phaseText(_poll, phase, _now);
-    return Scaffold(
+    // Back while an action runs would drop its screen and give up the foreground service the action needs: the app goes to the background
+    // instead (Android), and the action keeps its panel and its service.
+    return PopScope(
+      canPop: !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(BackgroundService.instance.moveToBack());
+      },
+      child: Scaffold(
       body: PageFrame(
         onRefresh: _load,
         barLeading: TextButton.icon(
@@ -189,6 +248,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           _aztecPanel(status),
         ],
       ),
+    ),
     );
   }
 
@@ -348,7 +408,12 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         AppButton(label: 'Copy request link', icon: Icons.content_copy_outlined, kind: ButtonKind.ghost, compact: true, onPressed: () => copyText(context, s.url!, 'Copied the request link')),
       if (failed || s.step == RegistrationStep.registering)
         AppButton(label: 'Copy timings', icon: Icons.timer_outlined, kind: ButtonKind.ghost, compact: true, onPressed: () => copyText(context, '${s.stopwatch.elapsed.inSeconds} s\n${s.perfText}', 'Copied the timings')),
-      if (failed) AppButton(label: 'Try again', icon: Icons.refresh, onPressed: _startRegistration),
+      if (failed) AppButton(label: s.hasSavedProgress ? 'Try again from the saved progress' : 'Try again', icon: Icons.refresh, onPressed: _startRegistration),
+      if (failed && s.hasSavedProgress) ...[
+        const SizedBox(height: 8),
+        AppButton(label: 'Scan again', kind: ButtonKind.ghost, compact: true, onPressed: _busy ? null : () => _scanAgain()),
+        if (_discardNote != null) ...[const SizedBox(height: 8), Meta(_discardNote!)],
+      ],
       if (failed || s.step.index < RegistrationStep.registering.index) ...[
         const SizedBox(height: 8),
         AppButton(label: failed ? 'Close' : 'Cancel', kind: ButtonKind.outline, onPressed: _cancelRegistration),
@@ -491,7 +556,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ? '$noun stopped'
         : done
             ? (s.confirmation == CastConfirmation.included ? '$noun cast' : '$noun sent')
-            : (mask ? 'Adding a mask on your phone' : 'Voting on your phone');
+            : (s.resuming ? 'Resuming your ${noun.toLowerCase()}…' : (mask ? 'Adding a mask on your phone' : 'Voting on your phone'));
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
@@ -501,17 +566,27 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           if (s.stopwatch.isRunning) _Clock(s.stopwatch),
         ]),
         const SizedBox(height: 8),
-        if (failed)
-          Notice(error: _castError(s), onRetry: () => mask ? _startMask(s.maskTarget!) : _startCast(s.option!))
-        else
+        if (failed) ...[
+          Notice(error: _castError(s), onRetry: () => mask ? _startMask(s.maskTarget!) : _startCast(s.option!)),
+          if (s.hasSavedProgress) ...[
+            const SizedBox(height: 8),
+            const Meta('Your progress is saved on this phone. Retry carries on from the last saved step.'),
+            const SizedBox(height: 8),
+            AppButton(label: 'Discard saved progress and start over', kind: ButtonKind.ghost, compact: true, onPressed: _busy ? null : () => _startOver(s)),
+            if (_discardNote != null) ...[const SizedBox(height: 8), Meta(_discardNote!)],
+          ],
+        ] else ...[
           Text(
             done
                 ? (s.confirmation == CastConfirmation.included
                     ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}'
                     : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for the block that includes it. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}')
-                : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. Keep the app open.',
+                : (s.resuming
+                    ? 'Carrying on from the progress saved on this phone${s.restored.isEmpty ? '' : ': ${s.restored.map((r) => castStepLabel(r, mask: mask).toLowerCase()).join(', ')} are not repeated'}.'
+                    : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. You can leave the app: it keeps working in the background.'),
             style: AppText.bodyMuted,
           ),
+        ],
         const SizedBox(height: 16),
         for (final step in CastStep.values) _castRow(s, step, failed),
         if (done && s.txHash != null) ...[
@@ -539,11 +614,50 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       number: index + 1,
       label: castStepLabel(step, mask: s.isMask),
       state: state,
-      detail: state == RowState.active && !failed && !done ? s.detail : null,
-      since: s.detailSince,
+      detail: state == RowState.active && !failed && !done ? s.detail : (state == RowState.done && s.restored.contains(step) ? 'Restored from saved progress' : null),
+      since: state == RowState.active ? s.detailSince : null,
       took: state == RowState.done && begin != null && next != null ? next - begin : null,
       failed: failed && state == RowState.active,
     );
+  }
+
+  /// Throws away the ZKPassport proof (or the proven registration) the phone saved and registers from a new scan. A registration
+  /// transaction that may be with the node is kept (see [AztecPolls.discardPending]).
+  Future<void> _scanAgain() async {
+    if (await _discard(_registration?.actionId) && mounted) _startRegistration();
+  }
+
+  /// Throws away what an unfinished ballot saved (the proofs, the option, the proven transaction) and votes or masks again from the start. The
+  /// staging pass it spent stays spent. Only this ballot's own saved action goes, and nothing is started until that is settled.
+  Future<void> _startOver(CastSession s) async {
+    if (!await _discard(s.actionId) || !mounted) return;
+    if (s.isMask) {
+      _startMask(s.maskTarget!);
+    } else {
+      _startCast(s.option!);
+    }
+  }
+
+  /// Removes the saved action [actionId] and returns whether it is gone. While it runs no other action can be started (the buttons are off), so
+  /// nothing starts under the removal. A transaction that may be with the node is not removed: the voter is told why, and what is saved stays.
+  Future<bool> _discard(String? actionId) async {
+    setState(() {
+      _discarding = true;
+      _discardNote = null;
+    });
+    try {
+      await widget.polls.discardPending(_poll.e3Id, actionId: actionId);
+      return true;
+    } on PollBlocked catch (blocked) {
+      if (mounted) setState(() => _discardNote = blocked.message);
+      return false;
+    } catch (cause) {
+      debugPrint('poll ${_poll.e3Id}: could not discard the saved progress: $cause');
+      if (mounted) setState(() => _discardNote = 'The saved progress could not be removed: $cause');
+      return false;
+    } finally {
+      if (mounted) setState(() => _discarding = false);
+    }
   }
 
   UiError _castError(CastSession s) =>

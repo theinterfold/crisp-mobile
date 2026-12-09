@@ -187,6 +187,9 @@ class PollMemory {
 
   bool hasMask(String tx) => masks.any((mask) => mask.tx == tx);
 
+  /// Whether a vote or a mask with this transaction hash is recorded: a resumed action records its ballot once.
+  bool hasBallot(String tx) => hasMask(tx) || votes.any((vote) => vote.tx == tx);
+
   /// Notes a mask the node accepted. The current vote is not touched.
   void recordMask(String tx, int at, String slot) => masks.add(MaskRecord(tx, at, slot));
 
@@ -219,8 +222,12 @@ class PollMemory {
 
 /// One JSON file in the app's private storage: [PollMemory] of every poll, by e3 id.
 class PollMemoryStore {
+  PollMemoryStore({Future<Directory> Function()? directory}) : _directory = directory ?? getApplicationSupportDirectory;
+
+  final Future<Directory> Function() _directory;
+
   Future<File> _file() async {
-    final dir = await getApplicationSupportDirectory();
+    final dir = await _directory();
     return File('${dir.path}/aztec-polls.json');
   }
 

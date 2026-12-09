@@ -9,6 +9,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_wkwebview/webview_flutter_wkwebview.dart';
 
 import 'aztec_config.dart';
+import 'background_work.dart';
 import 'loopback_server.dart';
 
 /// What the engine reports while a command runs: `phase` is `preparing`, `proving`, `sending`, `pass` or `staging`.
@@ -16,6 +17,24 @@ class EngineProgress {
   const EngineProgress(this.phase, this.detail);
   final String phase;
   final String? detail;
+}
+
+/// A transaction the worker proved and has not sent yet: the host saves it before the worker may send it (see `checkpointTx` in worker.ts).
+class ProvenTx {
+  const ProvenTx({required this.txHash, required this.expiresAt, required this.txBase64, this.actionId});
+
+  /// `0x` + 64 hex digits.
+  final String txHash;
+
+  /// The include-by time of the transaction, unix seconds.
+  final int expiresAt;
+
+  /// `Tx.toBuffer()`, base64.
+  final String txBase64;
+
+  /// The action whose command proved the transaction (the `actionId` that command was given), or `null` when it was given none. A saver
+  /// saves it only for that action.
+  final String? actionId;
 }
 
 /// A command the page or the worker refused.
@@ -78,6 +97,7 @@ class AztecEngine with WidgetsBindingObserver {
 
   final _pending = <int, Completer<Object?>>{};
   final _progress = StreamController<EngineProgress>.broadcast();
+  final _restarted = StreamController<void>.broadcast();
   final _passport = StreamController<Map<String, dynamic>>.broadcast();
   final _logs = <String>[];
 
@@ -89,11 +109,14 @@ class AztecEngine with WidgetsBindingObserver {
   /// visibility, and event-loop stalls of a second or more with the time they ended).
   final perfLog = LogTail(800);
 
-  void _trace(String line) {
+  /// Adds a line, stamped with the phone's clock, to [perfLog]. Debug builds, and builds with `--dart-define=DIAG_ACTION=true`, also print it
+  /// (`adb logcat -s flutter`, Xcode's console), so a test run can be read without the app's "Copy timings".
+  void trace(String line) {
     final stamped = '${DateTime.now().toIso8601String().substring(11, 23)} $line';
     perfLog.add(stamped);
-    if (kDebugMode) debugPrint('[trace] $stamped');
+    if (kDebugMode || const bool.fromEnvironment('DIAG_ACTION')) debugPrint('[trace] $stamped');
   }
+
   final _sockets = <int, WebSocket>{};
   var _nextId = 1;
   Future<void>? _starting;
@@ -105,8 +128,56 @@ class AztecEngine with WidgetsBindingObserver {
   /// Called when [pause] has torn the engine down: whatever the host remembers of its state (the account, the worker's init) is gone.
   VoidCallback? onStopped;
 
+  /// Called with each transaction the worker proved, before it is sent. The worker waits until this returns: the action writes the
+  /// transaction and its hash down, so a restart never sends a second transaction for the same action. If it throws, the transaction is
+  /// not sent.
+  Future<void> Function(ProvenTx tx)? onTxProven;
+
+  /// Counts the engines made so far (it advances when one is torn down): a checkpoint belongs to the worker that made it.
+  var _generation = 0;
+
+  Future<void> _checkpointTx(Map<String, dynamic> message) async {
+    final id = message['id'];
+    final tx = ProvenTx(
+      txHash: message['txHash'] as String,
+      expiresAt: int.parse(message['expirationTimestamp'] as String),
+      txBase64: message['tx'] as String,
+      actionId: message['actionId'] as String?,
+    );
+    final generation = _generation;
+    try {
+      final save = onTxProven;
+      // Without a saver nothing was written down: no ack, so the worker does not send a transaction that could not be resumed.
+      if (save == null) throw StateError('No action owns this transaction to save it.');
+      await save(tx);
+      trace('checkpoint: the proven transaction ${tx.txHash.substring(0, 10)}… (${(tx.txBase64.length * 3 / 4 / 1024).round()} KB) is saved');
+      _answerCheckpoint(id, generation, saved: true);
+    } catch (error) {
+      // No ack: the worker is told to drop the transaction instead of waiting for the ack that will not come.
+      trace('checkpoint: could not save the proven transaction ${tx.txHash.substring(0, 10)}…: $error');
+      _answerCheckpoint(id, generation, saved: false);
+    }
+  }
+
+  /// Tells the worker whether its checkpoint [id] was saved (`ack`) or refused (`nack`: it does not send the transaction). Only the worker
+  /// that made the checkpoint is answered: a replacement counts its checkpoints from 1 again, so an answer for the old one would release
+  /// another's. The check and the message are one step, with nothing awaited between them: the engine cannot be replaced in between.
+  void _answerCheckpoint(Object? id, int generation, {required bool saved}) {
+    final web = controller.value;
+    if (generation != _generation || web == null) {
+      trace('checkpoint: the engine that proved this transaction was replaced; the saved transaction is kept, no answer sent');
+      return;
+    }
+    final message = jsonEncode(jsonEncode({'id': _nextId++, 'cmd': saved ? 'ack' : 'nack', 'args': {'id': id}}));
+    unawaited(web.runJavaScript('window.engine.recv($message);').catchError((Object error) => trace('checkpoint: could not tell the worker: $error')));
+  }
+
   /// What the engine reports while a command runs.
   Stream<EngineProgress> get progress => _progress.stream;
+
+  /// Fires when the system ended the engine's WebView process (see [EngineRestarted]): what the page held in memory, such as a ZKPassport
+  /// request waiting for its proof, is gone.
+  Stream<void> get restarted => _restarted.stream;
 
   /// Events of the ZKPassport request: `bridgeConnected`, `requestReceived`, `generatingProof`, `rejected`, `error` and `proof`.
   Stream<Map<String, dynamic>> get passport => _passport.stream;
@@ -122,10 +193,17 @@ class AztecEngine with WidgetsBindingObserver {
   Future<void> ensureStarted() {
     final paused = _paused;
     if (paused != null) return paused.future.then((_) => ensureStarted());
-    return _starting ??= _start().catchError((Object error) {
-      _starting = null;
+    final stopping = _stopping;
+    if (stopping != null) return stopping.then((_) => ensureStarted());
+    final running = _starting;
+    if (running != null) return running;
+    late final Future<void> started;
+    started = _start().catchError((Object error) {
+      // Only the start that is still current gives up its place: a failed old start must not clear the one that replaced it.
+      if (identical(_starting, started)) _starting = null;
       throw error;
     });
+    return _starting = started;
   }
 
   /// Tears the engine down (the WebView, its page and worker, the loopback server) to give its memory back, for a job that needs all of
@@ -134,21 +212,126 @@ class AztecEngine with WidgetsBindingObserver {
   Future<void> pause() async {
     if (_paused != null) return;
     _paused = Completer<void>();
+    await _tearDown(StateError('The engine was paused for a ballot proof.'));
+  }
+
+  /// The engine's WebView, page and worker are gone: the commands in flight fail with [error] and [ensureStarted] makes a new engine.
+  Future<void> _tearDown(Object error) {
+    late final Future<void> done;
+    done = _tearDownNow(error).whenComplete(() {
+      if (identical(_stopping, done)) _stopping = null;
+    });
+    return _stopping = done;
+  }
+
+  /// The teardown in progress: [ensureStarted] waits for it, so nothing starts on top of a server that is still stopping.
+  Future<void>? _stopping;
+
+  Future<void> _tearDownNow(Object error) async {
+    _generation++;
     _starting = null;
+    // First, what the host remembers of this engine (the worker's init, the account): a command that retries after the failure below must
+    // find the engine not ready and start it again, not call a controller that is already gone.
+    onStopped?.call();
+    controller.value = null;
+    final oldPageReady = _pageReady;
+    final oldWorkerReady = _workerReady;
+    _pageReady = Completer<void>();
+    _workerReady = Completer<void>();
+    // Whoever waits for the old engine to be ready learns it is gone, instead of timing out on a completer nobody completes.
+    for (final ready in [oldPageReady, oldWorkerReady]) {
+      if (ready.isCompleted) continue;
+      ready.future.ignore();
+      ready.completeError(error);
+    }
+    if (error is EngineRestarted) _restarted.add(null);
     for (final completer in _pending.values) {
-      if (!completer.isCompleted) completer.completeError(StateError('The engine was paused for a ballot proof.'));
+      if (!completer.isCompleted) completer.completeError(error);
     }
     _pending.clear();
     for (final socket in _sockets.values) {
       unawaited(socket.close().catchError((Object _) {}));
     }
     _sockets.clear();
-    controller.value = null;
-    await _server?.stop();
+    final server = _server;
     _server = null;
-    _pageReady = Completer<void>();
-    _workerReady = Completer<void>();
-    onStopped?.call();
+    await server?.stop();
+  }
+
+  /// The system ended the WebView's WebContent process (memory pressure, or a crash while the app was suspended). Everything the page and the
+  /// worker held in memory is gone; what the PXE saved in the page's storage stays. A running action fails with [EngineRestarted], and
+  /// resumes from its last saved step on a new engine.
+  void _contentProcessEnded(WebViewController web, String why) {
+    if (controller.value != web || _paused != null) return;
+    trace('the engine WebView process ended: $why');
+    unawaited(_tearDown(EngineRestarted(why)));
+  }
+
+  // -----------------------------------------------------------------------------------------------------------
+  // Background diagnostics
+  // -----------------------------------------------------------------------------------------------------------
+
+  AppLifecycleState? _lifecycle;
+
+  /// The app's lifecycle state now: the observer only hears changes, so before the first one the binding's own state is read.
+  String get _lifecycleName => (_lifecycle ?? WidgetsBinding.instance.lifecycleState)?.name ?? 'unknown';
+  Timer? _watchdog;
+  DateTime? _pingSent;
+  var _stallLogged = false;
+  var _lastOkLine = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// While an action runs, asks the page every 5 s whether it answers and says in the trace when it does not: a WebView WebKit suspended in
+  /// the background answers nothing until the app is in the foreground again, which is how a run on a phone shows whether the engine kept
+  /// working in the background. Lines: the page's answer time when it is 2 s or more, a page silent for 10 s, and an "ok" line a minute.
+  void watchPage(bool on) {
+    _watchdog?.cancel();
+    _watchdog = null;
+    _pingSent = null;
+    if (!on) return;
+    trace('watchdog on (app $_lifecycleName)');
+    _watchdog = Timer.periodic(const Duration(seconds: 5), (_) => _ping());
+  }
+
+  void _ping() {
+    final now = DateTime.now();
+    final sent = _pingSent;
+    if (sent != null) {
+      final silent = now.difference(sent);
+      if (silent >= const Duration(seconds: 10) && !_stallLogged) {
+        _stallLogged = true;
+        trace('watchdog: the page has not answered for ${silent.inSeconds} s (app $_lifecycleName)');
+      }
+      return;
+    }
+    if (controller.value == null) return;
+    _pingSent = now;
+    call('ping', const {}, const Duration(minutes: 5)).then((answer) {
+      final took = DateTime.now().difference(now);
+      if (_stallLogged || took >= const Duration(seconds: 2)) {
+        trace('watchdog: the page answered after ${(took.inMilliseconds / 1000).toStringAsFixed(1)} s (page ${answer['visibility']}, app $_lifecycleName)');
+        _lastOkLine = DateTime.now();
+      } else if (DateTime.now().difference(_lastOkLine) >= const Duration(minutes: 1)) {
+        trace('watchdog: the page answers in ${took.inMilliseconds} ms (page ${answer['visibility']}, app $_lifecycleName)');
+        _lastOkLine = DateTime.now();
+      }
+    }, onError: (Object _) {}).whenComplete(() {
+      _pingSent = null;
+      _stallLogged = false;
+    });
+  }
+
+  /// iOS: tells WebKit the engine's web view is never to be suspended for being idle (`WKPreferences.inactiveSchedulingPolicy`), and logs
+  /// what the platform did. The native side finds the web view in the window, which the host builds a few frames after the controller is set.
+  Future<void> _applyEnginePolicy() async {
+    if (!Platform.isIOS) return;
+    for (var attempt = 0; attempt < 10; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final result = await BackgroundService.instance.applyEnginePolicy();
+      if (result.startsWith('no web view')) continue;
+      trace('web view scheduling policy: $result');
+      return;
+    }
+    trace('web view scheduling policy: the web view was not found in the window');
   }
 
   /// Lets the engine start again after [pause].
@@ -159,13 +342,31 @@ class AztecEngine with WidgetsBindingObserver {
   }
 
   Future<void> _start() async {
-    final server = LoopbackServer(onControl: kDebugMode || const bool.fromEnvironment('ENGINE_CTL') ? _control : null, onTrace: _trace);
+    final generation = _generation;
+    // This engine's own wait: the teardown that replaces it also ends it (see [_tearDownNow]).
+    final pageReady = _pageReady;
+    void replaced() {
+      if (generation != _generation) throw EngineRestarted('the engine was replaced while it started');
+    }
+
+    final server = LoopbackServer(onControl: kDebugMode || const bool.fromEnvironment('ENGINE_CTL') ? _control : null, onTrace: trace);
     await server.start();
+    if (generation != _generation) {
+      await server.stop();
+      replaced();
+    }
     _server = server;
 
     final web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..addJavaScriptChannel('Engine', onMessageReceived: (message) => _fromPage(message.message));
+    web.setNavigationDelegate(
+      NavigationDelegate(
+        onWebResourceError: (error) {
+          if (error.errorType == WebResourceErrorType.webContentProcessTerminated) _contentProcessEnded(web, error.description);
+        },
+      ),
+    );
     // Debug builds, or `--dart-define=ENGINE_INSPECT=true`: Safari > Develop > <iPhone> shows the engine page and its
     // worker console. Off otherwise: the page holds the Aztec account keys.
     final platform = web.platform;
@@ -178,7 +379,9 @@ class AztecEngine with WidgetsBindingObserver {
       throw StateError('The engine was paused for a ballot proof.');
     }
     controller.value = web;
-    await _pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
+    unawaited(_applyEnginePolicy());
+    await pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
+    replaced();
     await call('l1.init', {
       'rpcUrl': config.rpcUrl,
       'board': config.board,
@@ -190,19 +393,37 @@ class AztecEngine with WidgetsBindingObserver {
   /// Runs a command of the page (`l1.*`, `passport.*`, `env`) or of the Aztec worker and returns its JSON result.
   Future<Object?> callRaw(String cmd, [Map<String, dynamic> args = const {}, Duration timeout = const Duration(minutes: 5)]) async {
     if (_wasBackgrounded) await _checkServer();
+    // The engine this command is for: read after the wait above and checked again after the one below, so a command never runs on an engine
+    // that replaced the one it was started for.
+    final generation = _generation;
     final web = controller.value;
     if (web == null) throw StateError('The engine is not started.');
-    // Commands of the worker wait until its module is loaded; the page answers its own at once.
-    if (!cmd.startsWith('l1.') && !cmd.startsWith('passport.') && cmd != 'env') {
+    // Commands of the worker wait until its module is loaded; the page answers its own at once. The wait ends with [EngineRestarted] when
+    // the engine it waits for is torn down (see [_tearDownNow]).
+    if (!cmd.startsWith('l1.') && !cmd.startsWith('passport.') && cmd != 'env' && cmd != 'ping') {
       await _workerReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The Aztec worker did not start.'));
+      if (generation != _generation) throw EngineRestarted('the engine was replaced while $cmd waited for its worker');
     }
     final id = _nextId++;
     final completer = Completer<Object?>();
     _pending[id] = completer;
     if (kDebugMode) debugPrint('[engine] call #$id $cmd');
     await web.runJavaScript('window.engine.recv(${jsonEncode(jsonEncode({'id': id, 'cmd': cmd, 'args': args}))});');
+    final watch = Stopwatch()..start();
     try {
-      return await completer.future.timeout(timeout);
+      while (true) {
+        try {
+          return await completer.future.timeout(timeout);
+        } on TimeoutException {
+          // While an action (a vote, a registration) holds the app, a command that did not answer in time is not a failed command: the phone
+          // may have frozen the app in the background, and the worker goes on when it is let run. Giving up here would show a vote that is
+          // still being made as failed (and let the voter start another) while the worker still holds it. The command is waited for; the
+          // action's own steps and the trace show where it stands.
+          if (!BackgroundService.instance.active) rethrow;
+          trace('$cmd #$id: no answer after ${watch.elapsed.inSeconds} s; the action is still running, so it is waited for (app $_lifecycleName)');
+          unawaited(BackgroundService.instance.logState('$cmd #$id waiting'));
+        }
+      }
     } finally {
       _pending.remove(id);
     }
@@ -234,10 +455,12 @@ class AztecEngine with WidgetsBindingObserver {
       case 'passport':
         debugPrint('[engine] passport event: ${message['event']}');
         _passport.add(message..remove('type'));
+      case 'txProven':
+        unawaited(_checkpointTx(message));
       case 'ws':
         unawaited(_socketCommand(message));
       case 'diag':
-        _trace('${message['source']}: ${message['text']}');
+        trace('${message['source']}: ${message['text']}');
       case 'log':
         final line = '${message['level']} ${message['text']}';
         _logs.add(line);
@@ -403,7 +626,9 @@ class AztecEngine with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // A phone that locks its screen suspends the app and its WebView: the log says when that happened to a run.
-    _trace('app ${state.name}');
+    _lifecycle = state;
+    trace('app ${state.name}');
+    if (BackgroundService.instance.active) unawaited(BackgroundService.instance.logState('app ${state.name}'));
     if (state != AppLifecycleState.resumed) {
       _wasBackgrounded = true;
       return;
@@ -457,4 +682,14 @@ class EngineHost extends StatelessWidget {
         ),
         Positioned.fill(child: child),
       ]);
+}
+
+/// The engine's WebView process ended (the system took it back), so what a command in flight was doing is lost. A new engine starts on
+/// the next use; an action resumes from its last saved step.
+class EngineRestarted implements Exception {
+  EngineRestarted(this.reason);
+  final String reason;
+
+  @override
+  String toString() => 'The Aztec engine was restarted by the system ($reason).';
 }
