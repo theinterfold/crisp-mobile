@@ -12,6 +12,7 @@ import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type H
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
 import { perfMark, perfSince, recordRetry, recordRpc, recordSync, startLagSampler } from './perf'
+import { deadlineFetch, retryOnNoAnswer } from './deadline-fetch'
 import { refusedByNode, trackingFetch } from './node-answer'
 import { describeThrown, mark, recentSteps } from './trace'
 
@@ -558,6 +559,9 @@ async function isSignedBy(digest: Hex, compact: Hex, signer: Address): Promise<b
   return false
 }
 
+/** How long the CRISP server has to answer a staging request completely (headers and body) before it is asked once more. */
+const STAGING_DEADLINE_MS = 60_000
+
 /**
  * The staging pass (an anonymous, rate-limited ticket proving the sender holds a registered slot key) and the server's availability
  * attestation for the ciphertext, checked the way `buildCast` of `@crisp-e3/aztec` checks it.
@@ -594,7 +598,15 @@ async function stage(args: Json): Promise<Json> {
 
   mark('stage: send the ciphertext to the CRISP server')
   progress('staging', 'Staging the encrypted ballot with the CRISP server')
-  const attestation: InputAttestation = await timed('stage_input', timings, () => stageInput(args.serverUrl, { ...staged, stagingPass }))
+  // A deadline on the whole answer (headers and body), and one retry of the same request when none came: a request that timed out may have
+  // been accepted, and the retry then gets "already used" for the same pass, which the host takes as a spent pass (it takes the next counter).
+  const stagingFetch = deadlineFetch(STAGING_DEADLINE_MS)
+  const attestation: InputAttestation = await timed('stage_input', timings, () =>
+    retryOnNoAnswer(
+      () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
+      (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
+    ),
+  )
 
   // Each part after the server's answer is timed on its own: a phone showed 30 s here while the server answered in under a second.
   mark('stage: check the attestation')

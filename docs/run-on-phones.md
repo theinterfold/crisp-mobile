@@ -247,6 +247,11 @@ registration  ZKPassport proof ─► proven tx + hash ─► node accepted ─�
   counter saved without an attestation is tried once more, and "already used" from the server means
   spent, so the next counter is taken; an expired attestation means a spent pass, so the next
   counter is taken and staged. Spent passes are recorded in the ballot's record (`spent_passes`).
+- The staging request has a 60 s deadline covering the server's headers and body (`deadline-fetch.ts`), because a
+  held action never abandons a command and the staging client sets none. With no complete answer it is
+  asked once more with the same pass: if the server had accepted the first, it answers "already used",
+  which is a spent pass (the next counter is taken, as above). A second missing answer fails the step,
+  and Try again resumes from the saved counter.
 - The worker hands every proven transaction to the host and waits for its `ack` before sending it, so
   the hash is on disk before the node can have seen the transaction.
 - On resume the node's receipt decides: a transaction the node knows is only followed. One it does
