@@ -238,8 +238,10 @@ registration  ZKPassport proof ─► proven tx + hash ─► node accepted ─�
   file. Once the node accepts a ballot, the phone's own history of it (`aztec-polls.json`: the vote,
   its option, its outcome) is a plain file, as it was before background work. The ciphertext, the
   attestation, the staging counter, the proven transaction and its hash are public and are kept in
-  `aztec-pending.json` and `aztec-pending-tx-<poll>.b64`. Everything is deleted when a receipt says
-  included or failed.
+  `aztec-pending.json` and `aztec-pending-tx-<poll>.b64`. A registration receipt that says included
+  deletes all of it. One that says failed keeps the saved record and the ZKPassport proof, and the
+  next attempt resumes from that proof without a new scan. For a vote or a mask, a receipt that says
+  included or failed deletes all of it.
 - The staging counter a ballot uses is written before the staging request. The server refuses any
   second use of a tag, so: a saved attestation that is still valid is reused with no request; a
   counter saved without an attestation is tried once more, and "already used" from the server means
@@ -250,14 +252,31 @@ registration  ZKPassport proof ─► proven tx + hash ─► node accepted ─�
 - On resume the node's receipt decides: a transaction the node knows is only followed. One it does
   not know is sent again while it can still be mined. It is replaced (a new one is proven from the
   saved proofs and attestation) only when it can no longer reach a block: its include-by time is
-  past, or the node answered the send with a refusal. A send that got no answer from the node (a
-  timeout, a lost connection) leaves it `uncertain`: the node is asked again until the transaction is
-  known or expired. A transaction the node accepted is never sent again.
+  past, or the node answered the send with a refusal. A refusal is an answer of the node itself: a
+  JSON error (HTTP 4xx, or an HTTP 200 with an error). A send that got no answer from the node (a
+  timeout, a lost connection) or only a gateway's (HTTP 5xx, 408 or 429, or any body that is not
+  JSON, such as a bare `Bad Gateway`) leaves it `uncertain`: the node is asked again until the
+  transaction is known or expired. A transaction the node accepted is never sent again.
 - A cleanup that is cut short never loses the reference to a sent transaction: the record goes
   before the secrets, a transaction file no record names is removed, and a receipt settles only the
-  action it belongs to.
-- One transaction command (register, cast, the diagnostic) runs at a time, so a transaction is always
-  saved into the record of the action that proved it.
+  action it belongs to (a registration's receipt never removes a ballot that began under the same
+  poll, and a late registration receipt that says failed resets only the registration's own record).
+- Each saved action has an id, and its secrets are kept under a name its record gives
+  (`pending_secret_v1_<poll>` or `…_<poll>.next`, alternating). A new action's secrets are written
+  first, then its record names them, then the old secrets are removed, so a stop at any point leaves
+  a record with its own secrets. Secrets no record names are removed when the poll opens.
+- One transaction command (register, cast, the diagnostic) runs at a time. The host gives each its
+  action's id, the worker puts that id on every checkpoint, and the host saves a checkpoint (the
+  transaction and its hash in one write) only while the record on disk is still that action's. A
+  checkpoint of another action (the command of an action that timed out in the app and still runs in
+  the worker) is refused: it is not saved and not acknowledged (the worker is told, and does not send
+  it). The acknowledgment goes only to the engine that made the checkpoint. A resend on resume goes
+  through a client of its own that does not checkpoint, so it never lands in another action's record.
+- "Discard saved progress" (and "Scan again") removes the saved action only when no transaction hash
+  was saved, or when the node says that transaction can no longer be mined (past its include-by time,
+  or refused). While the node has it, does not say, or cannot be reached, nothing is removed and the
+  panel says why: that hash may be the only reference to a transaction the node accepted. It removes
+  only the action the panel shows, and no other action can start while it runs.
 - The WebView process ending (iOS memory pressure or a crash while suspended) fails the running
   command with `EngineRestarted`; the action starts a new engine and resumes from its saved step.
 - A registration waiting for the ZKPassport proof cannot survive an engine restart (the request lives
@@ -312,7 +331,8 @@ APP=com.theinterfold.crisp
 $ADB shell pm grant $APP android.permission.POST_NOTIFICATIONS
 # A new process for every scenario (the saved record, which C and D need, is kept: no `pm clear`)
 start() { $ADB shell am force-stop $APP; $ADB logcat -c; $ADB shell am start -n $APP/.MainActivity; }
-wait_for() { $ADB logcat -v time -s flutter | grep -m1 "$1"; }   # blocks until the line shows
+wait_for() { $ADB logcat -v time -s flutter | grep -m1 -E "$1"; }   # blocks until the line shows
+finish() { wait_for "diagnostic: Included in block"; }   # the transaction reached its receipt
 ```
 
 A. Home button mid-proof:
@@ -322,7 +342,7 @@ start; wait_for "diagnostic: Simulating, proving"
 $ADB shell input keyevent KEYCODE_HOME; sleep 60
 $ADB shell dumpsys activity services $APP | grep -i -B1 -A3 BackgroundWorkService   # isForeground=true
 $ADB shell dumpsys notification --noredact | grep -A6 "Aztec test transaction"        # the progress notification
-$ADB shell am start -n $APP/.MainActivity; sleep 90
+$ADB shell am start -n $APP/.MainActivity; finish
 $ADB logcat -d -v time -s flutter | grep -E "\[trace\]" > /tmp/diag-home.txt
 ```
 
@@ -332,7 +352,7 @@ B. Screen off mid-proof (same, with the power key):
 start; wait_for "diagnostic: Simulating, proving"
 $ADB shell input keyevent 26; sleep 60                       # screen off
 $ADB shell input keyevent 26; $ADB shell input keyevent 82   # on, unlock
-sleep 90; $ADB logcat -d -v time -s flutter | grep "\[trace\]" > /tmp/diag-screen.txt
+finish; $ADB logcat -d -v time -s flutter | grep "\[trace\]" > /tmp/diag-screen.txt
 ```
 
 C. Stop the app after the proven transaction was saved, then resume:
@@ -340,12 +360,18 @@ C. Stop the app after the proven transaction was saved, then resume:
 ```sh
 start; wait_for "checkpoint: the proven transaction"
 $ADB shell am force-stop $APP; sleep 5
-start; sleep 120
+start; finish
 $ADB logcat -d -v time -s flutter | grep "\[trace\]" > /tmp/diag-resume.txt
 ```
 
 D. Stop it during the proof (before the checkpoint): same as C with
-`wait_for "diagnostic: Simulating, proving"`. It proves again (nothing was saved but the record).
+`wait_for "diagnostic: Simulating, proving"`, then `start; finish`. It proves again (nothing was saved
+but the record).
+
+Run the scenarios one after the other, each to its `finish`. `start` keeps the saved record, so a
+transaction still waiting for its receipt would be resumed by the next scenario, which then skips the
+proving step its `wait_for` expects. Only the interruption and the restart inside C and D are left
+unfinished on purpose, and the restart ends in `finish`.
 
 Look for in the files: `bg begin "Aztec test transaction": running`, `watchdog on`, `app paused`
 … `app resumed`, `watchdog:` lines (see the iPhone list), `checkpoint: the proven transaction 0x… (N KB)

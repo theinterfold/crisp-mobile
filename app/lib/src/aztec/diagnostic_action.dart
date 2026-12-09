@@ -120,8 +120,8 @@ class DiagnosticSession extends ChangeNotifier {
     await polls.pending.store.write(action);
     _enter(DiagnosticStep.prove, 'Simulating, proving and sending an empty transaction');
     final result = await polls.withTxCheckpoints(
-      pendingKey,
-      () => polls.engine.call('emptyTransaction', {'checkpoint': true}, const Duration(minutes: 30)),
+      action,
+      (actionId) => polls.engine.call('emptyTransaction', {'checkpoint': true, 'actionId': actionId}, const Duration(minutes: 30)),
       what: 'the test transaction',
       onWait: (earlier) => _enter(DiagnosticStep.prove, 'Waiting for $earlier to be sent'),
     );

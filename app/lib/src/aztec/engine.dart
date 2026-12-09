@@ -21,7 +21,7 @@ class EngineProgress {
 
 /// A transaction the worker proved and has not sent yet: the host saves it before the worker may send it (see `checkpointTx` in worker.ts).
 class ProvenTx {
-  const ProvenTx({required this.txHash, required this.expiresAt, required this.txBase64});
+  const ProvenTx({required this.txHash, required this.expiresAt, required this.txBase64, this.actionId});
 
   /// `0x` + 64 hex digits.
   final String txHash;
@@ -31,6 +31,10 @@ class ProvenTx {
 
   /// `Tx.toBuffer()`, base64.
   final String txBase64;
+
+  /// The action whose command proved the transaction (the `actionId` that command was given), or `null` when it was given none. A saver
+  /// saves it only for that action.
+  final String? actionId;
 }
 
 /// A command the page or the worker refused.
@@ -133,24 +137,39 @@ class AztecEngine with WidgetsBindingObserver {
   var _generation = 0;
 
   Future<void> _checkpointTx(Map<String, dynamic> message) async {
-    final tx = ProvenTx(txHash: message['txHash'] as String, expiresAt: int.parse(message['expirationTimestamp'] as String), txBase64: message['tx'] as String);
+    final id = message['id'];
+    final tx = ProvenTx(
+      txHash: message['txHash'] as String,
+      expiresAt: int.parse(message['expirationTimestamp'] as String),
+      txBase64: message['tx'] as String,
+      actionId: message['actionId'] as String?,
+    );
     final generation = _generation;
     try {
       final save = onTxProven;
       // Without a saver nothing was written down: no ack, so the worker does not send a transaction that could not be resumed.
       if (save == null) throw StateError('No action owns this transaction to save it.');
       await save(tx);
-      // The worker that made this checkpoint is gone (its replacement counts its checkpoints from 1 again): its ack must not release another.
-      if (generation != _generation) {
-        trace('checkpoint: the engine that proved ${tx.txHash.substring(0, 10)}… was replaced; the saved transaction is kept, no ack sent');
-        return;
-      }
       trace('checkpoint: the proven transaction ${tx.txHash.substring(0, 10)}… (${(tx.txBase64.length * 3 / 4 / 1024).round()} KB) is saved');
-      await call('ack', {'id': message['id']});
+      _answerCheckpoint(id, generation, saved: true);
     } catch (error) {
-      // No ack: the worker gives up after a minute and does not send the transaction.
-      trace('checkpoint: could not save the proven transaction: $error');
+      // No ack: the worker is told to drop the transaction instead of waiting for the ack that will not come.
+      trace('checkpoint: could not save the proven transaction ${tx.txHash.substring(0, 10)}…: $error');
+      _answerCheckpoint(id, generation, saved: false);
     }
+  }
+
+  /// Tells the worker whether its checkpoint [id] was saved (`ack`) or refused (`nack`: it does not send the transaction). Only the worker
+  /// that made the checkpoint is answered: a replacement counts its checkpoints from 1 again, so an answer for the old one would release
+  /// another's. The check and the message are one step, with nothing awaited between them: the engine cannot be replaced in between.
+  void _answerCheckpoint(Object? id, int generation, {required bool saved}) {
+    final web = controller.value;
+    if (generation != _generation || web == null) {
+      trace('checkpoint: the engine that proved this transaction was replaced; the saved transaction is kept, no answer sent');
+      return;
+    }
+    final message = jsonEncode(jsonEncode({'id': _nextId++, 'cmd': saved ? 'ack' : 'nack', 'args': {'id': id}}));
+    unawaited(web.runJavaScript('window.engine.recv($message);').catchError((Object error) => trace('checkpoint: could not tell the worker: $error')));
   }
 
   /// What the engine reports while a command runs.
@@ -176,10 +195,15 @@ class AztecEngine with WidgetsBindingObserver {
     if (paused != null) return paused.future.then((_) => ensureStarted());
     final stopping = _stopping;
     if (stopping != null) return stopping.then((_) => ensureStarted());
-    return _starting ??= _start().catchError((Object error) {
-      _starting = null;
+    final running = _starting;
+    if (running != null) return running;
+    late final Future<void> started;
+    started = _start().catchError((Object error) {
+      // Only the start that is still current gives up its place: a failed old start must not clear the one that replaced it.
+      if (identical(_starting, started)) _starting = null;
       throw error;
     });
+    return _starting = started;
   }
 
   /// Tears the engine down (the WebView, its page and worker, the loopback server) to give its memory back, for a job that needs all of
@@ -210,8 +234,16 @@ class AztecEngine with WidgetsBindingObserver {
     // find the engine not ready and start it again, not call a controller that is already gone.
     onStopped?.call();
     controller.value = null;
+    final oldPageReady = _pageReady;
+    final oldWorkerReady = _workerReady;
     _pageReady = Completer<void>();
     _workerReady = Completer<void>();
+    // Whoever waits for the old engine to be ready learns it is gone, instead of timing out on a completer nobody completes.
+    for (final ready in [oldPageReady, oldWorkerReady]) {
+      if (ready.isCompleted) continue;
+      ready.future.ignore();
+      ready.completeError(error);
+    }
     if (error is EngineRestarted) _restarted.add(null);
     for (final completer in _pending.values) {
       if (!completer.isCompleted) completer.completeError(error);
@@ -310,8 +342,19 @@ class AztecEngine with WidgetsBindingObserver {
   }
 
   Future<void> _start() async {
+    final generation = _generation;
+    // This engine's own wait: the teardown that replaces it also ends it (see [_tearDownNow]).
+    final pageReady = _pageReady;
+    void replaced() {
+      if (generation != _generation) throw EngineRestarted('the engine was replaced while it started');
+    }
+
     final server = LoopbackServer(onControl: kDebugMode || const bool.fromEnvironment('ENGINE_CTL') ? _control : null, onTrace: trace);
     await server.start();
+    if (generation != _generation) {
+      await server.stop();
+      replaced();
+    }
     _server = server;
 
     final web = WebViewController()
@@ -337,7 +380,8 @@ class AztecEngine with WidgetsBindingObserver {
     }
     controller.value = web;
     unawaited(_applyEnginePolicy());
-    await _pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
+    await pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
+    replaced();
     await call('l1.init', {
       'rpcUrl': config.rpcUrl,
       'board': config.board,
@@ -349,11 +393,16 @@ class AztecEngine with WidgetsBindingObserver {
   /// Runs a command of the page (`l1.*`, `passport.*`, `env`) or of the Aztec worker and returns its JSON result.
   Future<Object?> callRaw(String cmd, [Map<String, dynamic> args = const {}, Duration timeout = const Duration(minutes: 5)]) async {
     if (_wasBackgrounded) await _checkServer();
+    // The engine this command is for: read after the wait above and checked again after the one below, so a command never runs on an engine
+    // that replaced the one it was started for.
+    final generation = _generation;
     final web = controller.value;
     if (web == null) throw StateError('The engine is not started.');
-    // Commands of the worker wait until its module is loaded; the page answers its own at once.
+    // Commands of the worker wait until its module is loaded; the page answers its own at once. The wait ends with [EngineRestarted] when
+    // the engine it waits for is torn down (see [_tearDownNow]).
     if (!cmd.startsWith('l1.') && !cmd.startsWith('passport.') && cmd != 'env' && cmd != 'ping') {
       await _workerReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The Aztec worker did not start.'));
+      if (generation != _generation) throw EngineRestarted('the engine was replaced while $cmd waited for its worker');
     }
     final id = _nextId++;
     final completer = Completer<Object?>();

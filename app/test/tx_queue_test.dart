@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:app/src/aztec/aztec_config.dart';
 import 'package:app/src/aztec/aztec_polls.dart';
 import 'package:app/src/aztec/engine.dart';
+import 'package:app/src/aztec/pending_action.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+PendingAction _action(String key) => PendingAction(kind: PendingKind.vote, key: key);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -14,7 +17,7 @@ void main() {
   test('a second transaction waits for the first, says so, and runs after it, whatever the first ends with', () async {
     final events = <String>[];
     final first = Completer<void>();
-    final a = polls.withTxCheckpoints('1', () async {
+    final a = polls.withTxCheckpoints(_action('1'), (_) async {
       events.add('a starts');
       await first.future;
       events.add('a ends');
@@ -23,7 +26,7 @@ void main() {
     // Let the first take the lock.
     await Future<void>.delayed(Duration.zero);
     final waited = <String>[];
-    final b = polls.withTxCheckpoints('2', () async {
+    final b = polls.withTxCheckpoints(_action('2'), (_) async {
       events.add('b starts');
       return 'b';
     }, what: 'your ballot', onWait: waited.add);
@@ -36,7 +39,7 @@ void main() {
     expect(events, ['a starts', 'a ends', 'b starts']);
     // The lock is free again: the next one does not wait.
     final again = <String>[];
-    await polls.withTxCheckpoints('3', () async => 'c', onWait: again.add);
+    await polls.withTxCheckpoints(_action('3'), (_) async => 'c', onWait: again.add);
     expect(again, isEmpty);
     expect(polls.engine.onTxProven, isNull);
   });
