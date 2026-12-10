@@ -93,6 +93,66 @@ class BrandBar extends StatelessWidget {
   );
 }
 
+/// Where the long copy lives: the web app, which this app links to instead of repeating.
+abstract final class SiteLinks {
+  static const howItWorks = 'https://poll.theinterfold.com/about';
+  static const faq = 'https://poll.theinterfold.com/faq';
+
+  /// Interfold's pilot-inquiry page.
+  static const contact = 'https://www.theinterfold.com/participate';
+}
+
+/// The persistent notice under the [BrandBar] of every page.
+class TestnetNotice extends StatelessWidget {
+  const TestnetNotice({super.key});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    child: Container(
+      width: double.infinity,
+      color: AppColors.warningSoft,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.2,
+        child: Text.rich(
+          const TextSpan(
+            children: [
+              TextSpan(text: 'Testnet demo', style: TextStyle(fontWeight: FontWeight.w600)),
+              TextSpan(text: ' — For testing and evaluation only. Not intended for sensitive polling.'),
+            ],
+          ),
+          style: AppText.meta.copyWith(fontSize: 12, color: AppColors.warningInk),
+        ),
+      ),
+    ),
+  );
+}
+
+/// An underlined text link that opens [url] in the browser. 44 pt target.
+class TextLink extends StatelessWidget {
+  const TextLink(this.label, {super.key, required this.url});
+
+  final String label;
+  final String url;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    link: true,
+    child: InkWell(
+      onTap: () => openLink(context, url),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: 1,
+          child: Text(label, style: AppText.bodyMuted.copyWith(decoration: TextDecoration.underline, color: AppColors.ink)),
+        ),
+      ),
+    ),
+  );
+}
+
 /// A scrolling page under the [BrandBar] that keeps its content to a readable width on tablets and big phones, and supports pull to
 /// refresh when [onRefresh] is given.
 class PageFrame extends StatelessWidget {
@@ -119,6 +179,7 @@ class PageFrame extends StatelessWidget {
     return Column(
       children: [
         BrandBar(leading: barLeading),
+        const TestnetNotice(),
         Expanded(
           child: onRefresh == null
               ? list

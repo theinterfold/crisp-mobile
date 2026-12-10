@@ -129,7 +129,7 @@ class _PollsPageState extends State<PollsPage> {
         const PageTitle(
           'Polls',
           eyebrow: 'CRISP Signal',
-          subtitle: 'Secret-ballot signalling for verified people. Each eligible passport or national ID casts one encrypted vote; only the final tally is ever decrypted.',
+          subtitle: 'Secret-ballot signalling with verified eligibility. Each eligible passport or national ID counts for one encrypted vote; only the final tally is ever decrypted.',
         ),
         // Debug builds only (`--dart-define=DIAG_ACTION=true`): an empty Aztec transaction through the background and resume machinery.
         if (const bool.fromEnvironment('DIAG_ACTION')) ...[
@@ -167,7 +167,13 @@ class _PollsPageState extends State<PollsPage> {
           ],
         ],
         const SizedBox(height: 24),
-        const Meta('A poll takes your vote on Aztec. Register once with a passport; the poll never learns who you are.'),
+        const Meta('A poll takes your vote on Aztec. Register once with a passport; the proof does not reveal the underlying identity document.'),
+        const SizedBox(height: 8),
+        const Wrap(spacing: 20, children: [
+          TextLink('How it works', url: SiteLinks.howItWorks),
+          TextLink('FAQ', url: SiteLinks.faq),
+          TextLink('Contact', url: SiteLinks.contact),
+        ]),
       ],
     );
   }
