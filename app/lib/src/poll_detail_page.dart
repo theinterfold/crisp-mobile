@@ -339,10 +339,11 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         else if (registered) ..._registeredBody()
         else ...[
           Text(
-            'Scan your passport or ID card once in the ZKPassport app. The poll learns only that you meet its rules. '
-            'Your phone then registers a key for this poll on Aztec.',
+            'Scan your passport or ID card once in the ZKPassport app. The proof establishes that you meet the rules and that this '
+            'document has not registered for this poll before. Your phone then registers a key for this poll on Aztec.',
             style: AppText.bodyMuted,
           ),
+          const TextLink('Learn how your information is handled', url: SiteLinks.faq),
           const SizedBox(height: 12),
           AppButton(
             label: 'Register with ZKPassport',
@@ -498,7 +499,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
             const Text(
               "A mask is an empty encrypted ballot added to a verified voter's slot. Only verified voters can add one, and each voter's "
               "ballots and masks together are capped per poll. It never changes anyone's choice, but on Aztec it looks exactly like a vote "
-              'or a re-vote, so nobody can prove from the chain how, or whether, a voter voted. Masking a random voter gives them cover; '
+              'or a re-vote, so nobody can reliably prove from the chain how a voter ultimately voted. Masking a random voter gives them cover; '
               'masking your own ballot covers your own activity.',
               style: AppText.bodyMuted,
             ),
@@ -535,7 +536,10 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           Expanded(child: Semantics(header: true, child: const Text('Vote cast', style: AppText.card))),
         ]),
         const SizedBox(height: 8),
-        const Text('Your encrypted ballot is on Aztec. Nobody can see your choice.', style: AppText.bodyMuted),
+        const Text(
+          'Your encrypted ballot is on Aztec. Your vote is secret. Not even an individual member of the committee can decrypt it. Only the final tally is decrypted.',
+          style: AppText.bodyMuted,
+        ),
         const SizedBox(height: 12),
         const Rule(),
         const SizedBox(height: 6),
@@ -579,8 +583,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           Text(
             done
                 ? (s.confirmation == CastConfirmation.included
-                    ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}'
-                    : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for the block that includes it. ${mask ? 'It does not change anyone\'s choice.' : 'Nobody can see your choice.'}')
+                    ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${mask ? 'It does not change anyone\'s choice.' : 'Your vote is secret.'}'
+                    : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for the block that includes it. ${mask ? 'It does not change anyone\'s choice.' : 'Your vote is secret.'}')
                 : (s.resuming
                     ? 'Carrying on from the progress saved on this phone${s.restored.isEmpty ? '' : ': ${s.restored.map((r) => castStepLabel(r, mask: mask).toLowerCase()).join(', ')} are not repeated'}.'
                     : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. You can leave the app: it keeps working in the background.'),
