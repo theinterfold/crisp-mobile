@@ -6,7 +6,7 @@
 // on the main thread, and the PXE runs long synchronous circuit code. Every Barretenberg call goes to the host (native-bb.ts).
 //
 // The page (page.ts) forwards `{ id, cmd, args }` here and the answers back to the Flutter host.
-import type { CastArguments, InputAttestation } from '@crisp-e3/aztec'
+import type { AztecSession, CastArguments, InputAttestation } from '@crisp-e3/aztec'
 import type { CrispAztec } from '@crisp-e3/aztec/passport'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
@@ -60,7 +60,8 @@ async function timed<T>(name: string, timings: Record<string, number>, fn: () =>
 // Reads of the public logs (no wallet)
 // ---------------------------------------------------------------------------------------------------------------
 
-type Config = { nodeUrl: string; aztecContract: Hex; interfold: Address }
+/** `feeFpc` (the `CrispFpc` that pays, unset on the testnet) and `feeTicketUrl` (where its tickets come from) are the network's fee settings: see `fee.ts`. */
+type Config = { nodeUrl: string; aztecContract: Hex; interfold: Address; feeFpc?: string; feeTicketUrl?: string }
 let config: Config | undefined
 let nodePromise: Promise<any> | undefined
 
@@ -240,7 +241,13 @@ const getNode = () =>
   ))
 
 async function init(args: Json): Promise<Json> {
-  config = { nodeUrl: args.nodeUrl, aztecContract: args.aztecContract, interfold: args.interfold }
+  config = {
+    nodeUrl: args.nodeUrl,
+    aztecContract: args.aztecContract,
+    interfold: args.interfold,
+    feeFpc: args.feeFpc || undefined,
+    feeTicketUrl: args.feeTicketUrl || undefined,
+  }
   nodePromise = undefined
   instances.clear()
   return { ok: true }
@@ -379,7 +386,7 @@ function sendWithoutPreSimulation(wallet: any, wallets: any, contracts: any, std
 /** The part of `connect` that is running, shown by the host ("Starting the Aztec engine"). */
 const connectStep = (label: string) => progress('connect', label)
 
-type Session = { node: any; wallet: any; address: any; fee: { paymentMethod: any }; rollupVersion: number; l1ChainId: number; stop: () => Promise<void> }
+type Session = { node: any; wallet: any; address: any; fee: AztecSession['fee']; rollupVersion: number; l1ChainId: number; stop: () => Promise<void> }
 let session: Session | undefined
 let client: CrispAztec | undefined
 
@@ -399,12 +406,9 @@ async function openSession(args: Json): Promise<Json> {
   const mods = await timed('import_modules', timings, async () => {
     // Everything a later command imports is loaded here, once: the page's server can be gone when the app returns from the background, and a
     // chunk that was not loaded yet then fails to import ("Importing a module script failed.").
-    const [fee, contracts, bn254, constants, fpcMod, wallets, kv, passport, , , , stdlibTx] = await Promise.all([
-      import('@aztec-labs/aztec.js/fee'),
+    const [contracts, bn254, wallets, kv, passport, , , , stdlibTx, feeMod] = await Promise.all([
       import('@aztec-labs/aztec.js/contracts'),
       import('@aztec-labs/foundation/curves/bn254'),
-      import('@aztec-labs/constants'),
-      import('@aztec-labs/noir-contracts.js/SponsoredFPC'),
       import('@aztec-labs/wallets/embedded'),
       import('@aztec-labs/kv-store/sqlite-opfs'),
       import('@crisp-e3/aztec/passport'),
@@ -412,8 +416,9 @@ async function openSession(args: Json): Promise<Json> {
       import('@crisp-e3/sdk'),
       import('./register'),
       import('@aztec-labs/stdlib/tx'),
+      import('./fee'),
     ] as const)
-    return { fee, contracts, bn254, constants, fpcMod, wallets, kv, passport, stdlibTx }
+    return { contracts, bn254, wallets, kv, passport, stdlibTx, feeMod }
   })
   const { Fq, Fr } = mods.bn254
   const node = await getNode()
@@ -448,18 +453,14 @@ async function openSession(args: Json): Promise<Json> {
     const account = await timed('create_account', timings, () =>
       wallet.createSchnorrInitializerlessAccount(Fr.fromHexString(keys.secret), Fr.fromHexString(keys.salt), Fq.fromHexString(keys.signingKey)),
     )
-    const fpc = await timed('register_sponsored_fpc', timings, async () => {
-      const instance = await mods.contracts.getContractInstanceFromInstantiationParams(mods.fpcMod.SponsoredFPCContract.artifact, {
-        salt: new Fr(mods.constants.SPONSORED_FPC_SALT),
-      })
-      await wallet.registerContract(instance, mods.fpcMod.SponsoredFPCContract.artifact)
-      return instance
-    })
+    const fee = await timed('register_fee_payer', timings, () =>
+      mods.feeMod.connectFee(wallet, node, account.address, { fpc: config!.feeFpc, ticketUrl: config!.feeTicketUrl }),
+    )
     session = {
       node,
       wallet,
       address: account.address,
-      fee: { paymentMethod: new mods.fee.SponsoredFeePaymentMethod(fpc.address) },
+      fee,
       rollupVersion: await node.getVersion(),
       l1ChainId: await node.getChainId(),
       stop: () => wallet.stop(),
@@ -711,7 +712,7 @@ async function confirm(args: Json): Promise<Json> {
   return { state: 'unknown', error: lastError ?? 'The transaction is not in a block yet' }
 }
 
-/** A real, cheap private transaction (an empty call batch, fee paid by the SponsoredFPC): proves the engine and native proving work end to end. */
+/** A real, cheap private transaction (an empty call batch, fee paid by the network's fee payer): proves the engine and native proving work end to end. */
 async function emptyTransaction(args: Json): Promise<Json> {
   const { session } = requireClient()
   const { BatchCall } = await import('@aztec-labs/aztec.js/contracts')
