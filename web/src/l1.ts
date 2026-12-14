@@ -135,6 +135,7 @@ export function createL1(config: L1Config) {
       credits,
       rules,
       rootSubmitted: round.rootSubmitted,
+      numInputs: Number(round.numInputs),
       tally: tally ? tally.map((v) => v.toString()) : undefined,
       scope,
     }
