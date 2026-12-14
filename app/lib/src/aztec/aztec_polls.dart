@@ -679,6 +679,10 @@ class RegistrationSession extends ChangeNotifier {
     }
 
     _set(RegistrationStep.preparing, saved != null ? 'Resuming your registration' : 'Preparing your Aztec account and the prover');
+    // The board of a network without test documents cannot create such a poll; should one appear anyway, nobody registers for it.
+    if (poll.rules.allowMockDocuments && !_polls.config.allowMockDocuments) {
+      throw PollBlocked('This poll accepts test documents, which this network does not allow. Do not register for this poll.');
+    }
     final address = await _polls.connect(onStep: (s) => _set(RegistrationStep.preparing, s.text, since: s.since));
     final rules = await _polls.engine.call('checkRules', {
       'nationalityMode': poll.rules.nationalityMode.index,
@@ -1110,8 +1114,8 @@ class CastSession extends ChangeNotifier {
     final e3Id = poll.e3Id;
     final polls = _polls;
     _enter(CastStep.check, resuming ? 'Resuming from your saved progress' : 'Reading the round from Ethereum, Aztec and the CRISP server');
-    if (poll.paramSet != AztecPollConfig.paramSet) {
-      throw PollBlocked('The poll uses BFV parameter set ${poll.paramSet}; this app has circuits for set ${AztecPollConfig.paramSet} only.');
+    if (poll.paramSet != polls.config.paramSet) {
+      throw PollBlocked('The poll uses BFV parameter set ${poll.paramSet}; this app has circuits for set ${polls.config.paramSet} only.');
     }
     final slotKey = await polls.secrets.slotKey(e3Id);
     if (slotKey == null) throw PollBlocked('This phone does not hold the key of a slot registered for this poll, so it cannot ${isMask ? 'add a mask' : 'sign a ballot'}.');

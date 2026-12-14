@@ -1,8 +1,18 @@
-/// Where the poll flow runs: the poll board on Sepolia, the Aztec testnet the polls collect ballots on, and the CRISP server in
-/// Aztec mode (it stages ciphertexts and attests their availability). The values are the ones of the poll web app
-/// (`crisp-signal/app/.env`), so both apps serve the same polls.
+/// Which network a build serves, chosen at build time with `--dart-define=NETWORK=testnet|mainnet` (default `testnet`).
+enum PollNetwork { testnet, mainnet }
+
+/// Where the poll flow runs: the poll board on Ethereum, the Aztec network the polls collect ballots on, and the CRISP server in Aztec
+/// mode (it stages ciphertexts and attests their availability). The values of each network are the ones of the poll web app of that
+/// network (`crisp-signal`, `VITE_NETWORK`), so both apps serve the same polls.
+///
+/// - The default constructor is the TESTNET: Ethereum Sepolia and the Aztec testnet, the same polls as poll-testnet.theinterfold.com.
+/// - [AztecPollConfig.mainnet] is PRODUCTION: Ethereum mainnet and Aztec mainnet, the polls of poll.theinterfold.com. What is not
+///   deployed yet (the board, the CRISP server, the ZKPassport domain) has no default and is required.
+///
+/// [kPollConfig] picks one from the build's dart-defines, and throws at launch when a mainnet build lacks a required one.
 class AztecPollConfig {
   const AztecPollConfig({
+    this.network = PollNetwork.testnet,
     this.serverUrl = 'https://private-crisp.theinterfold.com/aztec',
     this.chainId = 11155111,
     this.rpcUrl = 'https://ethereum-sepolia.publicnode.com',
@@ -12,15 +22,77 @@ class AztecPollConfig {
     this.aztecExplorerUrl = 'https://testnet.aztecscan.xyz',
     this.explorerUrl = 'https://sepolia.etherscan.io',
     this.ipfsGateway = 'https://ivory-dark-lion-433.mypinata.cloud/ipfs/',
+    // The domain the deployed `CrispAztec` contract was bound to, not the host of the site: it stays the one of the contract.
     this.zkPassportDomain = 'poll.theinterfold.com',
     this.returnLink = 'crispvote://passport',
     this.zkPassportAztecNetwork = 'aztec_testnet',
+    // The BFV parameter set of Sepolia's ciphernodes (insecure, degree 64): the circuits the polls' ballots are proved with.
+    this.paramSet = 4,
+    this.allowMockDocuments = true,
+    this.siteUrl = _testnetSite,
   });
+
+  /// Production. [board], [serverUrl] and [zkPassportDomain] are deployments that do not exist yet: they have no defaults (build it with
+  /// [AztecPollConfig.fromDefines], which refuses empty ones).
+  const AztecPollConfig.mainnet({
+    required this.board,
+    required this.serverUrl,
+    required this.zkPassportDomain,
+    this.rpcUrl = 'https://ethereum-rpc.publicnode.com',
+    this.aztecNodeUrl = 'https://aztec-mainnet.drpc.org',
+    this.aztecExplorerUrl = 'https://aztecscan.xyz',
+    this.ipfsGateway = 'https://ivory-dark-lion-433.mypinata.cloud/ipfs/',
+  })  : network = PollNetwork.mainnet,
+        chainId = 1,
+        // The mainnet Interfold, owned by the DAO's timelock proxy.
+        interfold = '0x28cF63B459e6218C69EA97ea7D90541cf648c715',
+        explorerUrl = 'https://etherscan.io',
+        returnLink = 'crispvote://passport',
+        zkPassportAztecNetwork = 'aztec',
+        // secure-8192 (id 3): production ciphernodes.
+        paramSet = 3,
+        allowMockDocuments = false,
+        siteUrl = _mainnetSite;
+
+  /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`, and a mainnet build needs
+  /// `MAINNET_BOARD`, `MAINNET_SERVER_URL` and `MAINNET_ZKPASSPORT_DOMAIN` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
+  /// `MAINNET_AZTEC_EXPLORER_URL`, `MAINNET_IPFS_GATEWAY`). Throws a [StateError] naming everything that is missing or wrong.
+  factory AztecPollConfig.fromDefines(Map<String, String> defines) {
+    final network = defines['NETWORK'] ?? 'testnet';
+    if (network == 'testnet') return const AztecPollConfig();
+    if (network != 'mainnet') throw StateError('NETWORK must be testnet or mainnet, not "$network".');
+    const required = {
+      'MAINNET_BOARD': 'the CrispSignalAztec board on Ethereum mainnet (its mock-documents flag must be false)',
+      'MAINNET_SERVER_URL': 'the CRISP server in Aztec mode that serves mainnet rounds',
+      'MAINNET_ZKPASSPORT_DOMAIN': 'the domain the mainnet CrispAztec contract on Aztec was deployed with',
+    };
+    final missing = [
+      for (final entry in required.entries)
+        if ((defines[entry.key] ?? '').isEmpty) '  - ${entry.key} is not set: it is ${entry.value}.',
+    ];
+    if (missing.isNotEmpty) {
+      throw StateError('NETWORK=mainnet cannot run yet, the mainnet deployment is incomplete. Pass --dart-define for:\n${missing.join('\n')}');
+    }
+    String optional(String key, String fallback) => (defines[key] ?? '').isEmpty ? fallback : defines[key]!;
+    const defaults = AztecPollConfig.mainnet(board: '', serverUrl: '', zkPassportDomain: '');
+    return AztecPollConfig.mainnet(
+      board: defines['MAINNET_BOARD']!,
+      serverUrl: defines['MAINNET_SERVER_URL']!,
+      zkPassportDomain: defines['MAINNET_ZKPASSPORT_DOMAIN']!,
+      rpcUrl: optional('MAINNET_RPC_URL', defaults.rpcUrl),
+      aztecNodeUrl: optional('MAINNET_AZTEC_NODE_URL', defaults.aztecNodeUrl),
+      aztecExplorerUrl: optional('MAINNET_AZTEC_EXPLORER_URL', defaults.aztecExplorerUrl),
+      ipfsGateway: optional('MAINNET_IPFS_GATEWAY', defaults.ipfsGateway),
+    );
+  }
+
+  final PollNetwork network;
+  bool get isMainnet => network == PollNetwork.mainnet;
 
   final String serverUrl;
   final int chainId;
 
-  /// Sepolia JSON-RPC for the board, Interfold and program reads.
+  /// Ethereum JSON-RPC for the board, Interfold and program reads.
   final String rpcUrl;
 
   /// `CrispSignalAztec`, the board that lists the polls.
@@ -50,12 +122,43 @@ class AztecPollConfig {
   /// The link the ZKPassport app opens when the voter is done: it brings this app to the front.
   final String returnLink;
 
-  /// The BFV parameter set of Sepolia's ciphernodes (insecure, degree 64): the circuits the polls' ballots are proved with.
-  static const paramSet = 4;
+  /// The BFV parameter set of the network's ciphernodes (testnet: insecure, degree 64, id 4; mainnet: secure-8192, id 3): the circuits
+  /// the polls' ballots are proved with.
+  final int paramSet;
+
+  /// Whether this network's polls may accept ZKPassport mock (test) documents. Never on mainnet, whose board refuses them.
+  final bool allowMockDocuments;
+
+  /// The web app of this network, where the long copy (how it works, FAQ) lives.
+  final String siteUrl;
 
   /// The Origin the ZKPassport bridge reports to the ZKPassport app for requests of this app: the poll's own web origin.
   String get bridgeOrigin => 'https://$zkPassportDomain';
 
   String aztecTxUrl(String hash) => '$aztecExplorerUrl/tx-effects/$hash';
-  String sepoliaTxUrl(String hash) => '$explorerUrl/tx/$hash';
+  String l1TxUrl(String hash) => '$explorerUrl/tx/$hash';
 }
+
+const _testnetSite = 'https://poll-testnet.theinterfold.com';
+const _mainnetSite = 'https://poll.theinterfold.com';
+
+/// Which network this build serves: `--dart-define=NETWORK=testnet|mainnet`, default testnet. Compile-time, so the widgets that depend on
+/// it can stay `const`; [kPollConfig] holds the rest.
+const kNetwork = String.fromEnvironment('NETWORK', defaultValue: 'testnet');
+const kIsMainnet = kNetwork == 'mainnet';
+
+/// The web app of the build's network, where the long copy (how it works, FAQ) lives.
+const kSiteUrl = kIsMainnet ? _mainnetSite : _testnetSite;
+
+/// The configuration of this build. Reading it first (the app does at launch, [AztecPollConfig.fromDefines]) throws a [StateError]
+/// when a mainnet build lacks a required dart-define.
+final AztecPollConfig kPollConfig = AztecPollConfig.fromDefines(const {
+  'NETWORK': kNetwork,
+  'MAINNET_BOARD': String.fromEnvironment('MAINNET_BOARD'),
+  'MAINNET_SERVER_URL': String.fromEnvironment('MAINNET_SERVER_URL'),
+  'MAINNET_ZKPASSPORT_DOMAIN': String.fromEnvironment('MAINNET_ZKPASSPORT_DOMAIN'),
+  'MAINNET_RPC_URL': String.fromEnvironment('MAINNET_RPC_URL'),
+  'MAINNET_AZTEC_NODE_URL': String.fromEnvironment('MAINNET_AZTEC_NODE_URL'),
+  'MAINNET_AZTEC_EXPLORER_URL': String.fromEnvironment('MAINNET_AZTEC_EXPLORER_URL'),
+  'MAINNET_IPFS_GATEWAY': String.fromEnvironment('MAINNET_IPFS_GATEWAY'),
+});

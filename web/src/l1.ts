@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //
-// Reads of Ethereum (Sepolia): the poll board, the Interfold coordinator and the CRISP Aztec program, as the poll web app reads them
+// Reads of Ethereum (Sepolia on the testnet build, mainnet on the mainnet one): the poll board, the Interfold coordinator and the CRISP Aztec program, as the poll web app reads them
 // (crisp-signal/app/src/lib/polls.ts). The page does these reads: viem decodes the ABI, so the host needs no decoder of its own.
 import { createPublicClient, decodeAbiParameters, http, type Address, type Hex } from 'viem'
-import { sepolia } from 'viem/chains'
+import { mainnet, sepolia } from 'viem/chains'
 import { boardAbi, crispAztecProgramAbi, E3_STAGES, interfoldAbi } from './abi'
 
-export type L1Config = { rpcUrl: string; board: Address; interfold: Address; ipfsGateway: string }
+export type L1Config = { chainId: number; rpcUrl: string; board: Address; interfold: Address; ipfsGateway: string }
 
 export type PollMetadata = { title: string; description: string; organisation: string; options: string[] }
 
@@ -49,8 +49,13 @@ function decodeRules(customParams: Hex) {
   }
 }
 
+/** The L1 chains of the two networks; the app names the one of its build. */
+const CHAINS = { [mainnet.id]: mainnet, [sepolia.id]: sepolia } as const
+
 export function createL1(config: L1Config) {
-  const client = createPublicClient({ chain: sepolia, transport: http(config.rpcUrl), batch: { multicall: true } })
+  const chain = CHAINS[config.chainId as keyof typeof CHAINS]
+  if (!chain) throw new Error(`Unsupported Ethereum chain ${config.chainId}.`)
+  const client = createPublicClient({ chain, transport: http(config.rpcUrl), batch: { multicall: true } })
   const metadata = new Map<string, Promise<PollMetadata>>()
 
   /** Content-addressed, so a CID's metadata never changes and is fetched once per session. */

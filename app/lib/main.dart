@@ -12,11 +12,31 @@ import 'src/ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // A mainnet build without the deployments it needs (see `AztecPollConfig.fromDefines`) stops here, saying what is missing.
+  try {
+    kPollConfig;
+  } on StateError catch (error) {
+    runApp(ConfigErrorApp(error.message));
+    return;
+  }
   await RustLib.init();
   runApp(const CrispApp());
 }
 
-/// The app is one list: the polls of the poll board (poll.theinterfold.com), each collecting its ballots privately on Aztec.
+/// What a build with an incomplete network configuration shows instead of the app.
+class ConfigErrorApp extends StatelessWidget {
+  const ConfigErrorApp(this.message, {super.key});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(body: SafeArea(child: Padding(padding: const EdgeInsets.all(24), child: SingleChildScrollView(child: SelectableText(message))))),
+      );
+}
+
+/// The app is one list: the polls of the poll board of the build's network (poll.theinterfold.com on mainnet, poll-testnet.theinterfold.com on testnet), each collecting its ballots privately on Aztec.
 ///
 /// The engine's WebView is hosted above the Navigator (`MaterialApp.builder`), so it stays in the view hierarchy on every route. Hosted by
 /// the list page, it left the hierarchy when a poll's page covered the list, WebKit saw a hidden page and suspended the engine's WebContent
@@ -29,7 +49,7 @@ class CrispApp extends StatefulWidget {
 }
 
 class _CrispAppState extends State<CrispApp> {
-  static const _config = AztecPollConfig();
+  static final _config = kPollConfig;
   late final AztecEngine _engine = AztecEngine(_config);
   late final AztecPolls _polls = AztecPolls(config: _config, engine: _engine);
 
