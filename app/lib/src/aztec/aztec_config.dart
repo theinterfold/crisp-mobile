@@ -15,7 +15,7 @@ class AztecPollConfig {
     this.network = PollNetwork.testnet,
     this.serverUrl = 'https://private-crisp.theinterfold.com/aztec',
     this.chainId = 11155111,
-    this.rpcUrl = 'https://ethereum-sepolia.publicnode.com',
+    this.rpcOverride,
     this.board = '0x9a4cFc4df48328c5c7212C88984BD75D8281A869',
     this.interfold = '0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB',
     this.aztecNodeUrl = 'https://aztec-testnet.drpc.org',
@@ -38,7 +38,7 @@ class AztecPollConfig {
     required this.board,
     required this.serverUrl,
     required this.zkPassportDomain,
-    this.rpcUrl = 'https://ethereum-rpc.publicnode.com',
+    this.rpcOverride,
     this.aztecNodeUrl = 'https://aztec-mainnet.drpc.org',
     this.aztecExplorerUrl = 'https://aztecscan.xyz',
     this.ipfsGateway = 'https://ivory-dark-lion-433.mypinata.cloud/ipfs/',
@@ -79,7 +79,7 @@ class AztecPollConfig {
       board: defines['MAINNET_BOARD']!,
       serverUrl: defines['MAINNET_SERVER_URL']!,
       zkPassportDomain: defines['MAINNET_ZKPASSPORT_DOMAIN']!,
-      rpcUrl: optional('MAINNET_RPC_URL', defaults.rpcUrl),
+      rpcOverride: (defines['MAINNET_RPC_URL'] ?? '').isEmpty ? null : defines['MAINNET_RPC_URL'],
       aztecNodeUrl: optional('MAINNET_AZTEC_NODE_URL', defaults.aztecNodeUrl),
       aztecExplorerUrl: optional('MAINNET_AZTEC_EXPLORER_URL', defaults.aztecExplorerUrl),
       ipfsGateway: optional('MAINNET_IPFS_GATEWAY', defaults.ipfsGateway),
@@ -92,8 +92,13 @@ class AztecPollConfig {
   final String serverUrl;
   final int chainId;
 
-  /// Ethereum JSON-RPC for the board, Interfold and program reads.
-  final String rpcUrl;
+  /// An endpoint to read Ethereum through instead of the CRISP server's (development only).
+  final String? rpcOverride;
+
+  /// Ethereum JSON-RPC for the board, Interfold and program reads: the CRISP server's read-only, allowlisted endpoint, so the app carries
+  /// no provider key. The server answers only for the contracts of its `INDEX_CONTRACTS`: the board, the program, the Interfold, the
+  /// ciphernode registry and the fee token.
+  String get rpcUrl => rpcOverride ?? '$serverUrl/chain/rpc';
 
   /// `CrispSignalAztec`, the board that lists the polls.
   final String board;
