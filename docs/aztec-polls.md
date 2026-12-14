@@ -29,6 +29,13 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   worker, account, poll contract). Registration and voting share that start, or start it again if it
   failed. While it runs, the step and its elapsed time show (`StartStep`; the worker reports
   `connect` progress events).
+- **Parameter sets.** A poll names its BFV parameter set on Ethereum (`E3.paramSet`) and the app proves with the circuits of that set
+  (`app/lib/src/aztec/param_sets.dart`): set 4 is `insecure-64` (Sepolia's ciphernodes), set 3 is `secure-8192` (production). Both
+  circuit sets are in the binary; a poll of any other set is refused before anything is proved. A `CrispAztec` deployment pins the
+  verification-key hashes of one set, so after proving the app reads them from the contract (`baseVkHashes` of the engine) and stops, before
+  it stages anything, when the proofs' keys hash to something else. The staging pass, the masks' transactions and the engine do not depend on
+  the set. A secure-8192 ciphertext is 369 kB (1.3 kB for insecure-64); it travels hex-encoded through the engine's `stage` call and is kept in
+  the poll's JSON files, never the keystore. Numbers: `run-on-phones.md`.
 - The Sepolia ballot proof peaks at about 4 GiB, so while one is made the app stops the engine (the WebView:
   about 340 MB of footprint idle on the simulator, plus the GPU process) and starts it again afterwards
   (`BallotProving`, `AztecEngine.pause` / `resume`). Polls reads wait meanwhile.

@@ -507,6 +507,18 @@ async function zkpassportRequirements(): Promise<Json> {
   return { circuitsVersion: `${part(240n)}.${part(224n)}.${part(208n)}`, validitySeconds: Number(cfg.zkpassport_validity_period) }
 }
 
+/**
+ * The hashes of the two base circuits' verification keys the contract was deployed with, one pair per BFV preset (`Config.{encryption,crisp}_vk_hash`):
+ * `cast` accepts only proofs of circuits that hash to them. The app compares them with the proofs it just made, before it stages anything.
+ */
+async function baseVkHashes(): Promise<Json> {
+  const { client } = requireClient()
+  const { result } = await client.contract.methods.get_config().simulate({ from: client.session.address })
+  const cfg = result as { encryption_vk_hash: bigint | { toBigInt(): bigint }; crisp_vk_hash: bigint | { toBigInt(): bigint } }
+  const hex = (value: bigint | { toBigInt(): bigint }) => `0x${(typeof value === 'bigint' ? value : value.toBigInt()).toString(16).padStart(64, '0')}`
+  return { encryption: hex(cfg.encryption_vk_hash), crisp: hex(cfg.crisp_vk_hash) }
+}
+
 /** The round parameters the contract stored from the ROUND message, plus whether `slot` is registered. */
 async function roundOnChain(args: Json): Promise<Json> {
   const { client } = requireClient()
@@ -796,6 +808,7 @@ const commands: Record<string, (args: Json) => Promise<Json>> = {
   checkRules,
   connect,
   zkpassportRequirements,
+  baseVkHashes,
   roundOnChain,
   register,
   slotHead,
