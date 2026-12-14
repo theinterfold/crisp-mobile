@@ -23,11 +23,26 @@ class AztecAccountKeys {
   Map<String, dynamic> toJson() => {'secret': secret, 'salt': salt, 'signingKey': signingKey};
 }
 
-class AztecSecrets {
-  AztecSecrets({FlutterSecureStorage? storage}) : _storage = storage ?? const FlutterSecureStorage();
+/// The directory of a network's files: the app's directory itself for the default (empty) namespace, where the testnet records have
+/// always been, a subdirectory for any other.
+Future<Directory> namespacedDirectory(Future<Directory> Function() base, String namespace) async {
+  final dir = await base();
+  if (namespace.isEmpty) return dir;
+  return Directory('${dir.path}/$namespace').create(recursive: true);
+}
 
-  static const _account = 'aztec_account_v1';
+/// A keystore entry name of a network: unchanged for the default (empty) namespace, prefixed for any other.
+String namespacedKey(String namespace, String key) => namespace.isEmpty ? key : '${namespace}_$key';
+
+class AztecSecrets {
+  AztecSecrets({FlutterSecureStorage? storage, this.namespace = ''}) : _storage = storage ?? const FlutterSecureStorage();
+
+  /// The network the keys belong to (`AztecPollConfig.storageNamespace`).
+  final String namespace;
   final FlutterSecureStorage _storage;
+
+  String get _account => namespacedKey(namespace, 'aztec_account_v1');
+  String _slotName(BigInt e3Id) => namespacedKey(namespace, 'slot_key_v1_$e3Id');
 
   Future<AztecAccountKeys?> account() async {
     final stored = await _storage.read(key: _account);
@@ -39,7 +54,7 @@ class AztecSecrets {
   /// The poll's slot: an EVM key made for one poll and kept in the keystore. It is registered in the poll's census (never linked to the
   /// Aztec account or the document) and signs the ballot. Lose the key and the registration cannot vote.
   Future<SlotKey?> slotKey(BigInt e3Id) async {
-    final stored = await _storage.read(key: 'slot_key_v1_$e3Id');
+    final stored = await _storage.read(key: _slotName(e3Id));
     if (stored == null) return null;
     final bytes = fromHex(stored);
     return SlotKey(bytes, await voterAddress(privateKey: bytes));
@@ -50,7 +65,7 @@ class AztecSecrets {
     final existing = await slotKey(e3Id);
     if (existing != null) return existing;
     final key = await generateVoterKey();
-    await _storage.write(key: 'slot_key_v1_$e3Id', value: toHex(key.privateKey));
+    await _storage.write(key: _slotName(e3Id), value: toHex(key.privateKey));
     return SlotKey(key.privateKey, key.address);
   }
 }
@@ -222,7 +237,8 @@ class PollMemory {
 
 /// One JSON file in the app's private storage: [PollMemory] of every poll, by e3 id.
 class PollMemoryStore {
-  PollMemoryStore({Future<Directory> Function()? directory}) : _directory = directory ?? getApplicationSupportDirectory;
+  PollMemoryStore({Future<Directory> Function()? directory, String namespace = ''})
+      : _directory = (() => namespacedDirectory(directory ?? getApplicationSupportDirectory, namespace));
 
   final Future<Directory> Function() _directory;
 

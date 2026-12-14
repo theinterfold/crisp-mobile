@@ -68,7 +68,10 @@ flutter build apk --release --target-platform android-arm64 \
 Optional: `MAINNET_RPC_URL` (default publicnode), `MAINNET_AZTEC_NODE_URL` (default `https://aztec-mainnet.drpc.org`),
 `MAINNET_AZTEC_EXPLORER_URL` (default `https://aztecscan.xyz`), `MAINNET_IPFS_GATEWAY`. The testnet build is
 `flutter build apk --release --target-platform android-arm64` (or add `--dart-define=NETWORK=testnet`). The two builds share the
-package name and the app's storage, so install one at a time (release builds are signed with the same key).
+package name, so one replaces the other when installed over it. Each network keeps its own records on the phone (poll memory, pending
+actions, slot keys, account keys: the mainnet ones in a `mainnet/` folder and under `mainnet_`-prefixed keystore names; the testnet ones
+are where they always were), so switching builds loses no key or progress and never mixes networks. The Aztec wallet store is already
+separate per chain and rollup.
 
 ## Mac setup (one time)
 

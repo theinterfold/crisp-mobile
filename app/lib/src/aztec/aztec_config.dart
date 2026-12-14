@@ -132,6 +132,10 @@ class AztecPollConfig {
   /// The web app of this network, where the long copy (how it works, FAQ) lives.
   final String siteUrl;
 
+  /// Where this network's records live on the phone, so one build never reads another network's (poll memory, pending actions, slot keys,
+  /// account keys): empty for testnet, where they always were (an update keeps them), a name for mainnet.
+  String get storageNamespace => isMainnet ? 'mainnet' : '';
+
   /// The Origin the ZKPassport bridge reports to the ZKPassport app for requests of this app: the poll's own web origin.
   String get bridgeOrigin => 'https://$zkPassportDomain';
 

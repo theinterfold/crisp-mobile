@@ -55,6 +55,13 @@ class StartStep {
   String get text => note == null ? label : '$label ($note)';
 }
 
+/// The circuits of a BFV parameter set (Interfold's `paramSet`): 4 is insecure-64 (testnet), 3 is secure-8192 (mainnet).
+Preset _presetOf(int paramSet) => switch (paramSet) {
+      4 => Preset.insecure64,
+      3 => Preset.secure8192,
+      _ => throw PollBlocked('The poll uses BFV parameter set $paramSet, which this app has no circuits for.'),
+    };
+
 /// The poll flow: polls from Ethereum, rounds from Aztec's public logs, registration with ZKPassport and ballots on Aztec.
 /// Everything that touches Aztec runs in the [AztecEngine]; the ballot's proofs are made by `crisp_core`.
 class AztecPolls {
@@ -65,9 +72,9 @@ class AztecPolls {
     PollMemoryStore? memory,
     PendingActions? pending,
     http.Client? client,
-  })  : secrets = secrets ?? AztecSecrets(),
-        memory = memory ?? PollMemoryStore(),
-        pending = pending ?? PendingActions(),
+  })  : secrets = secrets ?? AztecSecrets(namespace: config.storageNamespace),
+        memory = memory ?? PollMemoryStore(namespace: config.storageNamespace),
+        pending = pending ?? PendingActions(namespace: config.storageNamespace),
         server = CrispServer(config.serverUrl, client: client),
         _http = client ?? http.Client() {
     engine.onStopped = _forgetEngine;
@@ -1255,7 +1262,7 @@ class CastSession extends ChangeNotifier {
     // supplier read the ballot.
     final publicKey = await _timed('committee key from the server', () => polls.server.committeeKey(e3Id));
     if (publicKey == null) throw PollBlocked('The server has no committee key for this round yet.');
-    const preset = Preset.insecure64;
+    final preset = _presetOf(poll.paramSet);
     final commitment = await _timed('committee key commitment', () => committeeKeyCommitment(preset: preset, publicKey: publicKey));
     if (BigInt.parse(commitment) != BigInt.parse(poll.committeeKeyCommitment)) {
       throw PollBlocked("The committee key the server returned does not match the poll's on-chain commitment. Not voting.");

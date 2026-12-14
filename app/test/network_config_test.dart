@@ -1,4 +1,8 @@
+import 'dart:io';
+
 import 'package:app/src/aztec/aztec_config.dart';
+import 'package:app/src/aztec/aztec_store.dart';
+import 'package:app/src/aztec/pending_action.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -71,5 +75,33 @@ void main() {
     expect(kPollConfig.network, kIsMainnet ? PollNetwork.mainnet : PollNetwork.testnet);
     expect(kSiteUrl, kPollConfig.siteUrl);
     expect(kPollConfig.allowMockDocuments, !kIsMainnet);
+  });
+
+  test('each network keeps its records apart; testnet keeps the places they always had', () async {
+    expect(const AztecPollConfig().storageNamespace, '');
+    expect(AztecPollConfig.fromDefines(mainnetDefines).storageNamespace, 'mainnet');
+    expect(namespacedKey('', 'slot_key_v1_1'), 'slot_key_v1_1');
+    expect(namespacedKey('mainnet', 'slot_key_v1_1'), 'mainnet_slot_key_v1_1');
+
+    final dir = await Directory.systemTemp.createTemp('crisp-network-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final testnet = PollMemoryStore(directory: () async => dir);
+    final mainnet = PollMemoryStore(directory: () async => dir, namespace: 'mainnet');
+    await testnet.update(BigInt.one, (memory) => memory.stagingUsed = 7);
+    expect((await mainnet.read(BigInt.one)).stagingUsed, 0);
+    expect((await testnet.read(BigInt.one)).stagingUsed, 7);
+    expect(File('${dir.path}/aztec-polls.json').existsSync(), isTrue);
+    expect(File('${dir.path}/mainnet/aztec-polls.json').existsSync(), isFalse);
+    await mainnet.update(BigInt.one, (memory) => memory.stagingUsed = 2);
+    expect(File('${dir.path}/mainnet/aztec-polls.json').existsSync(), isTrue);
+    expect((await testnet.read(BigInt.one)).stagingUsed, 7);
+
+    final pendingTestnet = PendingActionStore(directory: () async => dir);
+    final pendingMainnet = PendingActionStore(directory: () async => dir, namespace: 'mainnet');
+    await pendingTestnet.write(PendingAction(kind: PendingKind.vote, key: '7'));
+    expect(await pendingTestnet.read('7'), isNotNull);
+    expect(await pendingMainnet.read('7'), isNull);
+    expect(await pendingMainnet.all(), isEmpty);
+    expect(File('${dir.path}/aztec-pending.json').existsSync(), isTrue);
   });
 }

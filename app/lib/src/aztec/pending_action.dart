@@ -6,6 +6,8 @@ import 'dart:math';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'aztec_store.dart' show namespacedDirectory, namespacedKey;
+
 /// What the phone was doing when the app was stopped, so that the next start picks the action up where it stopped instead of from zero.
 ///
 /// An action (a vote, a mask, a registration, the diagnostic transaction) is a chain of steps that each cost minutes or something that
@@ -266,12 +268,14 @@ abstract class PendingSecrets {
 
 class KeystorePendingSecrets implements PendingSecrets {
   // After the first unlock: a background action saves its proofs while the phone is locked, which the default accessibility refuses.
-  KeystorePendingSecrets({FlutterSecureStorage? storage})
+  KeystorePendingSecrets({FlutterSecureStorage? storage, this.namespace = ''})
       : _storage = storage ?? const FlutterSecureStorage(iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device));
 
+  /// The network the secrets belong to (`AztecPollConfig.storageNamespace`); empty keeps the names testnet always had.
+  final String namespace;
   final FlutterSecureStorage _storage;
 
-  static String _name(String key) => 'pending_secret_v1_$key';
+  String _name(String key) => namespacedKey(namespace, 'pending_secret_v1_$key');
 
   @override
   Future<Map<String, dynamic>?> read(String key) async {
@@ -289,7 +293,8 @@ class KeystorePendingSecrets implements PendingSecrets {
 /// The public part of the pending actions: one JSON file in the app's private storage, and the proven transaction of each in a file of its own
 /// (a ClientIVC proof is big). Writes are queued and the file is replaced atomically, so a stop in the middle of one leaves the old record.
 class PendingActionStore {
-  PendingActionStore({Future<Directory> Function()? directory}) : _directory = directory ?? getApplicationSupportDirectory;
+  PendingActionStore({Future<Directory> Function()? directory, String namespace = ''})
+      : _directory = (() => namespacedDirectory(directory ?? getApplicationSupportDirectory, namespace));
 
   final Future<Directory> Function() _directory;
 
@@ -437,7 +442,9 @@ class PendingActionStore {
 
 /// Both halves of the pending actions, for the flows.
 class PendingActions {
-  PendingActions({PendingActionStore? store, PendingSecrets? secrets}) : store = store ?? PendingActionStore(), secrets = secrets ?? KeystorePendingSecrets();
+  PendingActions({PendingActionStore? store, PendingSecrets? secrets, String namespace = ''})
+      : store = store ?? PendingActionStore(namespace: namespace),
+        secrets = secrets ?? KeystorePendingSecrets(namespace: namespace);
 
   final PendingActionStore store;
   final PendingSecrets secrets;
