@@ -38,6 +38,41 @@ Release builds read `app/android/key.properties` (git ignores it) with `storeFil
 `storePassword`, `keyAlias` and `keyPassword`. Without it, the build uses the debug key. The
 release key is at `~/.config/crisp-mobile/release.jks`. Never commit it or its password.
 
+## Testnet and mainnet builds
+
+One build serves one network, chosen with `--dart-define=NETWORK=testnet|mainnet` on `flutter run`, `flutter build` and `flutter test`
+(`app/lib/src/aztec/aztec_config.dart`). Without the define the build is the **testnet** one, which is what the app always was.
+
+| | `NETWORK=testnet` (default) | `NETWORK=mainnet` |
+|---|---|---|
+| Polls | the Sepolia board of poll-testnet.theinterfold.com, Aztec testnet | the Ethereum mainnet board of poll.theinterfold.com, Aztec mainnet |
+| BFV parameters | insecure-64 (set 4) | secure-8192 (set 3) |
+| ZKPassport binding | `aztec_testnet` | `aztec` |
+| Test documents | polls may accept them | never: a poll that asks for them cannot be registered for |
+| Notice | "Testnet demo" bar under the title | none |
+| "How it works" / FAQ links | poll-testnet.theinterfold.com | poll.theinterfold.com |
+
+The mainnet Interfold, node, explorer and chain are built in. What is not deployed yet has no default and must be passed, otherwise the
+app starts on a screen that names the missing defines instead of the poll list (and `flutter test` fails the same way):
+
+```sh
+cd app
+../scripts/build-web.sh
+flutter build apk --release --target-platform android-arm64 \
+  --dart-define=NETWORK=mainnet \
+  --dart-define=MAINNET_BOARD=0x...                       `# CrispSignalAztec on Ethereum mainnet` \
+  --dart-define=MAINNET_SERVER_URL=https://...            `# CRISP server in Aztec mode for mainnet` \
+  --dart-define=MAINNET_ZKPASSPORT_DOMAIN=...             `# the domain the mainnet CrispAztec was deployed with`
+```
+
+Optional: `MAINNET_RPC_URL` (default publicnode), `MAINNET_AZTEC_NODE_URL` (default `https://aztec-mainnet.drpc.org`),
+`MAINNET_AZTEC_EXPLORER_URL` (default `https://aztecscan.xyz`), `MAINNET_IPFS_GATEWAY`. The testnet build is
+`flutter build apk --release --target-platform android-arm64` (or add `--dart-define=NETWORK=testnet`). The two builds share the
+package name, so one replaces the other when installed over it. Each network keeps its own records on the phone (poll memory, pending
+actions, slot keys, account keys: the mainnet ones in a `mainnet/` folder and under `mainnet_`-prefixed keystore names; the testnet ones
+are where they always were), so switching builds loses no key or progress and never mixes networks. The Aztec wallet store is already
+separate per chain and rollup.
+
 ## Mac setup (one time)
 
 ```sh

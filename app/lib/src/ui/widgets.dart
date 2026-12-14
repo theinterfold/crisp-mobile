@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../aztec/aztec_config.dart';
 import 'errors.dart';
 import 'theme.dart';
 
@@ -95,19 +96,19 @@ class BrandBar extends StatelessWidget {
 
 /// Where the long copy lives: the web app, which this app links to instead of repeating.
 abstract final class SiteLinks {
-  static const howItWorks = 'https://poll.theinterfold.com/about';
-  static const faq = 'https://poll.theinterfold.com/faq';
+  static const howItWorks = '$kSiteUrl/about';
+  static const faq = '$kSiteUrl/faq';
 
   /// Interfold's pilot-inquiry page.
   static const contact = 'https://www.theinterfold.com/participate';
 }
 
-/// The persistent notice under the [BrandBar] of every page.
+/// The persistent notice under the [BrandBar] of every page of a testnet build; a mainnet build shows none.
 class TestnetNotice extends StatelessWidget {
   const TestnetNotice({super.key});
 
   @override
-  Widget build(BuildContext context) => Semantics(
+  Widget build(BuildContext context) => kIsMainnet ? const SizedBox.shrink() : Semantics(
     container: true,
     child: Container(
       width: double.infinity,

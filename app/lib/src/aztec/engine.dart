@@ -383,6 +383,7 @@ class AztecEngine with WidgetsBindingObserver {
     await pageReady.future.timeout(const Duration(seconds: 60), onTimeout: () => throw StateError('The engine page did not start.'));
     replaced();
     await call('l1.init', {
+      'chainId': config.chainId,
       'rpcUrl': config.rpcUrl,
       'board': config.board,
       'interfold': config.interfold,

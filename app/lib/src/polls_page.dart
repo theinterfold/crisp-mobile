@@ -13,7 +13,7 @@ import 'ui/poll_widgets.dart';
 import 'ui/theme.dart';
 import 'ui/widgets.dart';
 
-/// The home of the app: the polls of the poll board on Sepolia (poll.theinterfold.com), open ones first, then upcoming, then past. Each
+/// The home of the app: the polls of the poll board of the build's network (Sepolia or Ethereum mainnet), open ones first, then upcoming, then past. Each
 /// collects its ballots privately on Aztec. A voter registers once with a passport (ZKPassport) and votes from the phone, which makes every
 /// proof natively.
 class PollsPage extends StatefulWidget {

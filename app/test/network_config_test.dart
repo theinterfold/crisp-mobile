@@ -1,0 +1,107 @@
+import 'dart:io';
+
+import 'package:app/src/aztec/aztec_config.dart';
+import 'package:app/src/aztec/aztec_store.dart';
+import 'package:app/src/aztec/pending_action.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  const mainnetDefines = {
+    'NETWORK': 'mainnet',
+    'MAINNET_BOARD': '0x1111111111111111111111111111111111111111',
+    'MAINNET_SERVER_URL': 'https://crisp.example.org/aztec',
+    'MAINNET_ZKPASSPORT_DOMAIN': 'poll.theinterfold.com',
+  };
+
+  test('testnet is the default and keeps the values the app always had', () {
+    final config = AztecPollConfig.fromDefines(const {});
+    expect(config.network, PollNetwork.testnet);
+    expect(config.board, '0x9a4cFc4df48328c5c7212C88984BD75D8281A869');
+    expect(config.chainId, 11155111);
+    expect(config.paramSet, 4);
+    expect(config.aztecNetwork, 'aztec_testnet');
+    expect(config.allowMockDocuments, isTrue);
+    expect(config.siteUrl, 'https://poll-testnet.theinterfold.com');
+    expect(AztecPollConfig.fromDefines(const {'NETWORK': 'testnet'}).board, config.board);
+  });
+
+  test('mainnet takes the required deployments and fixes the rest', () {
+    final config = AztecPollConfig.fromDefines(mainnetDefines);
+    expect(config.network, PollNetwork.mainnet);
+    expect(config.isMainnet, isTrue);
+    expect(config.board, mainnetDefines['MAINNET_BOARD']);
+    expect(config.serverUrl, mainnetDefines['MAINNET_SERVER_URL']);
+    expect(config.zkPassportDomain, 'poll.theinterfold.com');
+    expect(config.chainId, 1);
+    expect(config.interfold, '0x28cF63B459e6218C69EA97ea7D90541cf648c715');
+  });
+
+  test('mainnet never offers mock documents and links to production', () {
+    final config = AztecPollConfig.fromDefines(mainnetDefines);
+    expect(config.allowMockDocuments, isFalse);
+    expect(config.paramSet, 3);
+    expect(config.aztecNetwork, 'aztec');
+    expect(config.siteUrl, 'https://poll.theinterfold.com');
+    expect(config.explorerUrl, 'https://etherscan.io');
+    expect(config.aztecNodeUrl, 'https://aztec-mainnet.drpc.org');
+  });
+
+  test('optional mainnet endpoints can be overridden', () {
+    final config = AztecPollConfig.fromDefines({...mainnetDefines, 'MAINNET_RPC_URL': 'https://rpc.example.org', 'MAINNET_AZTEC_NODE_URL': ''});
+    expect(config.rpcUrl, 'https://rpc.example.org');
+    expect(config.aztecNodeUrl, 'https://aztec-mainnet.drpc.org');
+  });
+
+  test('a mainnet build without a required define fails, naming each one', () {
+    expect(
+      () => AztecPollConfig.fromDefines(const {'NETWORK': 'mainnet'}),
+      throwsA(isA<StateError>().having(
+        (e) => e.message,
+        'message',
+        allOf(contains('MAINNET_BOARD is not set'), contains('MAINNET_SERVER_URL is not set'), contains('MAINNET_ZKPASSPORT_DOMAIN is not set')),
+      )),
+    );
+    expect(
+      () => AztecPollConfig.fromDefines({...mainnetDefines, 'MAINNET_BOARD': ''}),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', allOf(contains('MAINNET_BOARD'), isNot(contains('MAINNET_SERVER_URL'))))),
+    );
+  });
+
+  test('an unknown network is refused', () {
+    expect(() => AztecPollConfig.fromDefines(const {'NETWORK': 'mainet'}), throwsA(isA<StateError>()));
+  });
+
+  test('this build serves the network its dart-defines name', () {
+    expect(kPollConfig.network, kIsMainnet ? PollNetwork.mainnet : PollNetwork.testnet);
+    expect(kSiteUrl, kPollConfig.siteUrl);
+    expect(kPollConfig.allowMockDocuments, !kIsMainnet);
+  });
+
+  test('each network keeps its records apart; testnet keeps the places they always had', () async {
+    expect(const AztecPollConfig().storageNamespace, '');
+    expect(AztecPollConfig.fromDefines(mainnetDefines).storageNamespace, 'mainnet');
+    expect(namespacedKey('', 'slot_key_v1_1'), 'slot_key_v1_1');
+    expect(namespacedKey('mainnet', 'slot_key_v1_1'), 'mainnet_slot_key_v1_1');
+
+    final dir = await Directory.systemTemp.createTemp('crisp-network-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final testnet = PollMemoryStore(directory: () async => dir);
+    final mainnet = PollMemoryStore(directory: () async => dir, namespace: 'mainnet');
+    await testnet.update(BigInt.one, (memory) => memory.stagingUsed = 7);
+    expect((await mainnet.read(BigInt.one)).stagingUsed, 0);
+    expect((await testnet.read(BigInt.one)).stagingUsed, 7);
+    expect(File('${dir.path}/aztec-polls.json').existsSync(), isTrue);
+    expect(File('${dir.path}/mainnet/aztec-polls.json').existsSync(), isFalse);
+    await mainnet.update(BigInt.one, (memory) => memory.stagingUsed = 2);
+    expect(File('${dir.path}/mainnet/aztec-polls.json').existsSync(), isTrue);
+    expect((await testnet.read(BigInt.one)).stagingUsed, 7);
+
+    final pendingTestnet = PendingActionStore(directory: () async => dir);
+    final pendingMainnet = PendingActionStore(directory: () async => dir, namespace: 'mainnet');
+    await pendingTestnet.write(PendingAction(kind: PendingKind.vote, key: '7'));
+    expect(await pendingTestnet.read('7'), isNotNull);
+    expect(await pendingMainnet.read('7'), isNull);
+    expect(await pendingMainnet.all(), isEmpty);
+    expect(File('${dir.path}/aztec-pending.json').existsSync(), isTrue);
+  });
+}
