@@ -2,6 +2,7 @@ import 'dart:math';
 
 import 'package:app/src/aztec/aztec_polls.dart';
 import 'package:app/src/aztec/poll_models.dart';
+import 'package:app/src/poll_filter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// `l1.round` of the engine for the test poll (board poll 2), as the live deployment answered it.
@@ -27,12 +28,12 @@ const _pollJson = <String, dynamic>{
   'rootSubmitted': false,
 };
 
-AztecRoundStatus _status({required bool keyPublished, List<String> members = const []}) => AztecRoundStatus.fromJson({
+AztecRoundStatus _status({required bool keyPublished, List<String> members = const [], bool closed = false, int inputs = 0}) => AztecRoundStatus.fromJson({
       'opened': true,
       'keyPublished': keyPublished,
-      'closed': false,
+      'closed': closed,
       'members': members,
-      'inputs': 0,
+      'inputs': inputs,
       'census': {'root': '0', 'leaves': <String>[]},
       'txs': {'members': <String>[], 'inputs': <String>[]},
     });
@@ -68,6 +69,63 @@ void main() {
     final early = Poll.fromJson({..._pollJson, 'stage': 'Requested'});
     expect(early.phase(early.closesAt - 1, null), PollPhase.preparing);
     expect(early.phase(early.closesAt, null), PollPhase.stalled);
+  });
+
+  group('no ballots', () {
+    // Poll 0 of the board: voting closed, the E3 stays at KeyPublished until it times out.
+    Poll closed({String stage = 'KeyPublished', bool rootSubmitted = false, int numInputs = 0}) =>
+        Poll.fromJson({..._pollJson, 'stage': stage, 'rootSubmitted': rootSubmitted, 'numInputs': numInputs});
+    final now = poll.closesAt + 60;
+
+    test('waiting for the root, with ballots on Aztec or Aztec unknown, is still counting', () {
+      expect(closed().phase(now, _status(keyPublished: true, closed: true, inputs: 3)), PollPhase.tallying);
+      expect(closed().phase(now, null), PollPhase.tallying);
+      expect(closed().phase(now, _status(keyPublished: true, closed: false)), PollPhase.tallying);
+    });
+
+    test('a poll that failed key setup is failed', () {
+      expect(closed(stage: 'Failed').phase(now, null), PollPhase.failed);
+      expect(closed(stage: 'Failed').phase(now, _status(keyPublished: false, closed: true)), PollPhase.failed);
+    });
+
+    test('a root delivered with 0 inputs is no ballots, also after the E3 timed out', () {
+      expect(closed(rootSubmitted: true).phase(now, null), PollPhase.noBallots);
+      expect(closed(stage: 'Failed', rootSubmitted: true).phase(now, null), PollPhase.noBallots);
+    });
+
+    test('failed with inputs is failed, a root with inputs is counting', () {
+      expect(closed(stage: 'Failed', rootSubmitted: true, numInputs: 4).phase(now, null), PollPhase.failed);
+      expect(closed(rootSubmitted: true, numInputs: 4).phase(now, null), PollPhase.tallying);
+    });
+
+    test('closed on Aztec with 0 inputs, root not on Ethereum yet, is no ballots', () {
+      final status = _status(keyPublished: true, closed: true);
+      expect(closed().phase(now, status), PollPhase.noBallots);
+      expect(closed().hasNoBallots(now, status), isTrue);
+      expect(closed().rootSubmitted, isFalse);
+    });
+
+    test('never while voting is open', () {
+      final during = poll.opensAt + 60;
+      expect(closed(rootSubmitted: true).phase(during, _status(keyPublished: true, closed: true)), PollPhase.open);
+    });
+  });
+
+  test('filters group the phases and count them', () {
+    expect(PollFilter.upcoming.matches(PollPhase.preparing), isTrue);
+    expect(PollFilter.upcoming.matches(PollPhase.scheduled), isTrue);
+    expect(PollFilter.counting.matches(PollPhase.decrypting), isTrue);
+    expect(PollFilter.failed.matches(PollPhase.stalled), isTrue);
+    expect(PollFilter.failed.matches(PollPhase.noBallots), isFalse);
+    expect(PollFilter.noBallots.matches(PollPhase.noBallots), isTrue);
+    expect(PollFilter.results.matches(PollPhase.finalResult), isTrue);
+    expect(PollFilter.all.matches(PollPhase.failed), isTrue);
+    final counts = PollFilter.counts([PollPhase.open, PollPhase.open, PollPhase.tallying, PollPhase.noBallots]);
+    expect(counts[PollFilter.all], 4);
+    expect(counts[PollFilter.open], 2);
+    expect(counts[PollFilter.counting], 1);
+    expect(counts[PollFilter.noBallots], 1);
+    expect(counts[PollFilter.failed], 0);
   });
 
   test('registration is matched by slot address, whatever the case', () {

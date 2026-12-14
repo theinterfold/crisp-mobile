@@ -64,7 +64,7 @@ class PollMetadata {
 }
 
 /// The Interfold lifecycle stages, in contract order.
-enum PollPhase { preparing, scheduled, open, tallying, decrypting, finalResult, failed, stalled }
+enum PollPhase { preparing, scheduled, open, tallying, decrypting, finalResult, failed, stalled, noBallots }
 
 /// What Aztec's public logs say about a poll's round.
 class AztecRoundStatus {
@@ -149,6 +149,7 @@ class Poll {
     required this.credits,
     required this.rules,
     required this.rootSubmitted,
+    required this.numInputs,
     required this.tally,
     required this.scope,
   });
@@ -168,6 +169,7 @@ class Poll {
         credits: BigInt.parse(json['credits'] as String),
         rules: PollRules.fromJson(json['rules'] as Map<String, dynamic>),
         rootSubmitted: json['rootSubmitted'] as bool,
+        numInputs: (json['numInputs'] as num?)?.toInt() ?? 0,
         tally: json['tally'] == null ? null : [for (final t in json['tally'] as List) BigInt.parse(t as String)],
         scope: json['scope'] as String?,
       );
@@ -194,6 +196,10 @@ class Poll {
   /// The input root reached Ethereum (after the Aztec epoch proof): compute can start.
   final bool rootSubmitted;
 
+  /// Inputs the program counted on Aztec when it delivered the root (votes, re-votes and masks); `0` until then, so read it only with
+  /// [rootSubmitted].
+  final int numInputs;
+
   /// One total per option, once the committee has decrypted the tally.
   final List<BigInt>? tally;
 
@@ -210,18 +216,29 @@ class Poll {
 
   String optionLabel(int index) => metadata != null && index < metadata!.options.length ? metadata!.options[index] : 'Option ${index + 1}';
 
+  /// Voting has closed and no ballot was cast: Ethereum says the input root was delivered with no inputs, or (before the root arrives,
+  /// when the Aztec status is known) the committee key was published and Aztec says the round is closed with no inputs. Nothing is then
+  /// tallied or decrypted.
+  bool hasNoBallots(int now, AztecRoundStatus? aztec) {
+    if (now < closesAt) return false;
+    if (rootSubmitted && numInputs == 0) return true;
+    // A failed E3 is only called empty when the root says so: it may have failed for another reason.
+    return stage == 'KeyPublished' && aztec != null && aztec.keyPublished && aztec.closed && aztec.inputs == 0;
+  }
+
   /// Where the poll stands. `now` is in unix seconds.
   PollPhase phase(int now, AztecRoundStatus? aztec) {
     switch (stage) {
       case 'Failed':
-        return PollPhase.failed;
+        // With nothing to compute the E3 times out after the compute window: that is not a failure of the poll.
+        return hasNoBallots(now, aztec) ? PollPhase.noBallots : PollPhase.failed;
       case 'Complete':
         return PollPhase.finalResult;
       case 'CiphertextReady':
         return PollPhase.decrypting;
       case 'KeyPublished':
         if (now < opensAt) return PollPhase.scheduled;
-        if (now >= closesAt) return PollPhase.tallying;
+        if (now >= closesAt) return hasNoBallots(now, aztec) ? PollPhase.noBallots : PollPhase.tallying;
         // Ballots need the committee key on Aztec too, which a keeper relays after Interfold publishes it.
         return aztec != null && !aztec.keyPublished ? PollPhase.preparing : PollPhase.open;
       default:

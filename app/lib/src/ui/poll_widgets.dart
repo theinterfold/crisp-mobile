@@ -21,6 +21,7 @@ class PollPill extends StatelessWidget {
         PollPhase.finalResult => const StatusPill('Result', color: AppColors.paper, background: AppColors.ink, border: AppColors.ink, dot: false),
         PollPhase.failed => const StatusPill('Failed', color: AppColors.negative, background: AppColors.negativeSoft, border: AppColors.negativeBorder),
         PollPhase.stalled => const StatusPill('Stalled', color: AppColors.negative, background: AppColors.negativeSoft, border: AppColors.negativeBorder),
+        PollPhase.noBallots => const StatusPill('No ballots', color: AppColors.muted, background: AppColors.surfaceMuted, border: AppColors.stroke),
       };
 }
 
@@ -34,6 +35,7 @@ class PollPill extends StatelessWidget {
       PollPhase.finalResult => ('Results are in', 'The poll ended and the tally is below.'),
       PollPhase.failed => ('This poll failed', 'The committee could not finish it. No result will come.'),
       PollPhase.stalled => ('This poll stalled', 'The committee never published a key before the window closed. No ballot can be cast.'),
+      PollPhase.noBallots => ('No ballots were cast', 'No ballots were cast in this poll, so there is nothing to tally or decrypt.'),
     };
 
 /// The mono caps line above a poll's title: `#1 · INTERFOLD`.

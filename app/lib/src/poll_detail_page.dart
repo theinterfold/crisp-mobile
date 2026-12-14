@@ -245,7 +245,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           const SizedBox(height: 16),
           _rulesPanel(),
           const SizedBox(height: 16),
-          _aztecPanel(status),
+          _aztecPanel(status, phase),
         ],
       ),
     ),
@@ -302,7 +302,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ]),
       );
 
-  Widget _aztecPanel(AztecRoundStatus? status) {
+  Widget _aztecPanel(AztecRoundStatus? status, PollPhase phase) {
     final tx = status?.txs.keyPublished;
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -310,10 +310,11 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         if (status == null)
           const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Skeleton(width: 160))
         else ...[
-          FactRow('Round', status.opened ? 'Open' : 'Not relayed yet', valueColor: status.opened ? AppColors.green : AppColors.warning),
+          FactRow('Round', status.closed ? 'Closed' : (status.opened ? 'Open' : 'Not relayed yet'), valueColor: status.opened ? AppColors.green : AppColors.warning),
           FactRow('Committee key', status.keyPublished ? 'Relayed' : 'Waiting', valueColor: status.keyPublished ? AppColors.green : AppColors.warning),
           FactRow('Registered voters', '${status.members.length}', mono: true),
           FactRow('Ballots cast', '${status.inputs}', mono: true),
+          if (phase == PollPhase.noBallots) const FactRow('Tally', 'Nothing to tally (0 ballots)'),
           if (tx != null) ...[
             const SizedBox(height: 4),
             AppButton(label: 'Key transaction on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(tx))),

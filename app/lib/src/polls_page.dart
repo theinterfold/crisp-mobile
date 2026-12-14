@@ -6,6 +6,7 @@ import 'aztec/aztec_polls.dart';
 import 'aztec/poll_models.dart';
 import 'diagnostic_panel.dart';
 import 'poll_detail_page.dart';
+import 'poll_filter.dart';
 import 'ui/errors.dart';
 import 'ui/format.dart';
 import 'ui/poll_widgets.dart';
@@ -30,6 +31,7 @@ class _PollsPageState extends State<PollsPage> {
   List<BigInt>? _ids;
   final _polls = <BigInt, Poll>{};
   int _pastShown = _pastPageSize;
+  PollFilter _filter = PollFilter.all;
   Object? _error;
   bool _openedFirst = false;
   Timer? _refresh;
@@ -82,15 +84,17 @@ class _PollsPageState extends State<PollsPage> {
   }
 
   /// Polls taking ballots now, the ones closing first on top.
-  List<Poll> _open() => _polls.values.where((p) => p.phase(_now, null) == PollPhase.open).toList()..sort((a, b) => a.closesAt.compareTo(b.closesAt));
+  List<Poll> _open() => _polls.values.where((p) => p.phase(_now, null) == PollPhase.open && _filter.matches(PollPhase.open)).toList()..sort((a, b) => a.closesAt.compareTo(b.closesAt));
 
   /// Polls not open yet (scheduled, or waiting for their committee key), the ones opening first on top.
-  List<Poll> _upcoming() => _polls.values.where((p) => const {PollPhase.scheduled, PollPhase.preparing}.contains(p.phase(_now, null))).toList()
+  List<Poll> _upcoming() => _polls.values
+      .where((p) => const {PollPhase.scheduled, PollPhase.preparing}.contains(p.phase(_now, null)) && _filter.matches(p.phase(_now, null)))
+      .toList()
     ..sort((a, b) => a.opensAt.compareTo(b.opensAt));
 
   /// Polls that are over, the most recent on top.
   List<Poll> _past() => _polls.values
-      .where((p) => !const {PollPhase.open, PollPhase.scheduled, PollPhase.preparing}.contains(p.phase(_now, null)))
+      .where((p) => !const {PollPhase.open, PollPhase.scheduled, PollPhase.preparing}.contains(p.phase(_now, null)) && _filter.matches(p.phase(_now, null)))
       .toList()
     ..sort((a, b) => b.closesAt.compareTo(a.closesAt));
 
@@ -143,8 +147,25 @@ class _PollsPageState extends State<PollsPage> {
         if (ids == null && _error == null) const _ListSkeleton(),
         if (ids != null && !loaded && _polls.isEmpty && _error == null) const _ListSkeleton(),
         if (ids != null && (loaded || _polls.isNotEmpty)) ...[
+          _FilterChips(
+            selected: _filter,
+            counts: PollFilter.counts(_polls.values.map((p) => p.phase(_now, null))),
+            onSelected: (filter) => setState(() {
+              _filter = filter;
+              _pastShown = _pastPageSize;
+            }),
+          ),
+          if (_filter != PollFilter.all && open.isEmpty && upcoming.isEmpty && past.isEmpty)
+            Panel(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+              child: Column(children: [
+                Semantics(header: true, child: Text(_filter.emptyText, style: AppText.headline, textAlign: TextAlign.center)),
+                const SizedBox(height: 8),
+                const Text('Try another filter.', style: AppText.bodyMuted, textAlign: TextAlign.center),
+              ]),
+            ),
           if (open.isNotEmpty) ..._group('Open now', open),
-          if (open.isEmpty)
+          if (open.isEmpty && (_filter == PollFilter.all || _filter == PollFilter.open))
             Panel(
               padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
               child: Column(children: [
@@ -182,6 +203,55 @@ class _PollsPageState extends State<PollsPage> {
     final described = describeError(error);
     return UiError('Could not load the polls', described.message, tone: described.tone, detail: described.detail);
   }
+}
+
+/// The status filters above the list, scrolling sideways in their own row.
+class _FilterChips extends StatelessWidget {
+  const _FilterChips({required this.selected, required this.counts, required this.onSelected});
+
+  final PollFilter selected;
+  final Map<PollFilter, int> counts;
+  final ValueChanged<PollFilter> onSelected;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(children: [
+          for (final filter in PollFilter.values)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Semantics(
+                button: true,
+                selected: filter == selected,
+                label: '${filter.label}, ${counts[filter]}',
+                excludeSemantics: true,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => onSelected(filter),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: Center(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: filter == selected ? AppColors.ink : AppColors.paper,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: filter == selected ? AppColors.ink : AppColors.stroke),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          child: Text(
+                            '${filter.label} ${counts[filter]}',
+                            style: AppText.meta.copyWith(color: filter == selected ? AppColors.paper : AppColors.muted),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ]),
+      );
 }
 
 class _ListSkeleton extends StatelessWidget {
