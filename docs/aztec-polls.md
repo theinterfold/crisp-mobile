@@ -160,6 +160,20 @@ tested: it needs a passport.
 The phone keeps each ciphertext it staged, so a re-vote extends the slot head at once.
 The staging counter is used before staging, as in the web app.
 
+The count of staging passes used is kept twice, in the poll memory file and in the keystore next to the slot key (`staging_used_v1_<poll>`):
+the OS restores a file and a keystore entry on its own terms (there is no export in the app), so a slot key that comes back without its
+counter would stage with spent passes. The larger of the two counts is used and neither is ever lowered (`AztecPolls.stagingUsed`).
+
+The server's refusals of a staging pass are answered in the engine (`web/src/staging-retry.ts`, as `stageWithNextPass` of CRISP main):
+`STALE_ROOT` (a member registered since the census was read) reads the census again and proves the pass again with the same counter, three
+times at most; 429 (rate limit) waits 5 s doubling to 60 s and sends the same pass again, for five minutes, spending no counter; `UNKNOWN_ROOT`
+sends the same pass every 5 s for three minutes. "Already used" ends the call and the host takes the next counter, as above. A pass never
+names a census smaller than the one the phone read when it picked its mask target.
+
+A ballot that loses the race for its slot (`parent is not the slot head`, or a dropped transaction once the head has moved) is made again
+from the slot head, up to three attempts in all, then the voter is told so (`CastSession._watch`). Once included, the panel says whether Aztec
+shows the input as the slot's head; it is confirmed once its epoch is proven.
+
 ## Mask
 
 A mask is an empty (all-zero) encrypted ballot added to a registered slot. The poll screen offers two, as the web app does, while

@@ -50,12 +50,13 @@ export function deadlineFetch(timeoutMs: number, fetchImpl: typeof fetch = fetch
 /**
  * Runs [attempt], and once more when it got no complete answer. The retry is the same request: the server refuses a second use of a staging
  * pass, so a request that was accepted and whose answer was lost comes back as "already used", which the host takes as a spent pass.
+ * [canRetry] says whether a window of the caller's own policy still allows another send; when it does not, the missing answer is reported.
  */
-export async function retryOnNoAnswer<T>(attempt: () => Promise<T>, onRetry?: (error: Error) => void): Promise<T> {
+export async function retryOnNoAnswer<T>(attempt: () => Promise<T>, onRetry?: (error: Error) => void, canRetry: () => boolean = () => true): Promise<T> {
   try {
     return await attempt()
   } catch (error) {
-    if (!(error instanceof NoAnswerError)) throw error
+    if (!(error instanceof NoAnswerError) || !canRetry()) throw error
     onRetry?.(error)
     return await attempt()
   }

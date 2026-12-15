@@ -14,6 +14,7 @@ import { bbCalls, onBbCall } from './native-bb'
 import { perfMark, perfSince, recordRetry, recordRpc, recordSync, startLagSampler } from './perf'
 import { deadlineFetch, retryOnNoAnswer } from './deadline-fetch'
 import { refusedByNode, trackingFetch } from './node-answer'
+import { stageWithRefusals } from './staging-retry'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -556,9 +557,12 @@ async function slotHead(args: Json): Promise<Json> {
     slot,
     () => true,
   )
-  if (index === undefined) return { head: null }
+  // `contains`: whether the input with this ciphertext is in the slot's chain at all (it is the head, or something was added after it).
+  const wanted = (args.encryptedVoteHash as string | undefined)?.toLowerCase()
+  const contains = wanted === undefined ? undefined : logs.some((log) => log.encryptedVoteHash.toLowerCase() === wanted)
+  if (index === undefined) return { head: null, contains }
   const entry = logs.find((log) => log.index === index)!
-  return { head: { index, encryptedVoteHash: entry.encryptedVoteHash } }
+  return { head: { index, encryptedVoteHash: entry.encryptedVoteHash }, contains }
 }
 
 /** A 64-byte `r ‖ s` signature carries no recovery id, so try both parities. */
@@ -590,34 +594,56 @@ async function stage(args: Json): Promise<Json> {
   const timings: Record<string, number> = {}
   for (const key of Object.keys(bbCalls)) delete bbCalls[key]
 
-  mark('stage: prove the staging pass')
-  progress('pass', 'Proving you hold a registered slot, without saying which')
-  let stagingPass
-  try {
-    stagingPass = await timed('staging_pass', timings, () =>
-      buildStagingPass({
-        signer: (hash) => sign({ hash, privateKey: args.slotKey as Hex, to: 'hex' }),
-        census: census as never,
-        credits: BigInt(args.credits),
-        request: { l1ChainId, program, ...staged },
-        maxRequests: args.maxRequests,
-        counter: args.counter,
-      }),
-    )
-  } finally {
-    await destroyStagingPassProver()
+  // The census the pass proves membership of. A refusal for a superseded root replaces it with the newest, never with a smaller one: the
+  // census the host read (the one a mask target was picked from) is the least a pass may name.
+  let passCensus = census
+  const prove = async () => {
+    mark('stage: prove the staging pass')
+    progress('pass', 'Proving you hold a registered slot, without saying which')
+    try {
+      return await timed('staging_pass', timings, () =>
+        buildStagingPass({
+          signer: (hash) => sign({ hash, privateKey: args.slotKey as Hex, to: 'hex' }),
+          census: passCensus as never,
+          credits: BigInt(args.credits),
+          request: { l1ChainId, program, ...staged },
+          maxRequests: args.maxRequests,
+          counter: args.counter,
+        }),
+      )
+    } finally {
+      await destroyStagingPassProver()
+    }
   }
 
-  mark('stage: send the ciphertext to the CRISP server')
-  progress('staging', 'Staging the encrypted ballot with the CRISP server')
   // A deadline on the whole answer (headers and body), and one retry of the same request when none came: a request that timed out may have
   // been accepted, and the retry then gets "already used" for the same pass, which the host takes as a spent pass (it takes the next counter).
+  // The server's other refusals are answered here (`stageWithRefusals`): a superseded census root re-proves the pass with the same counter,
+  // a rate limit waits and sends the same pass again.
   const stagingFetch = deadlineFetch(STAGING_DEADLINE_MS)
   const attestation: InputAttestation = await timed('stage_input', timings, () =>
-    retryOnNoAnswer(
-      () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
-      (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
-    ),
+    stageWithRefusals({
+      prove,
+      stage: (stagingPass, windowOpen) => {
+        mark('stage: send the ciphertext to the CRISP server')
+        progress('staging', 'Staging the encrypted ballot with the CRISP server')
+        return retryOnNoAnswer(
+          () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
+          (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
+          windowOpen,
+        )
+      },
+      refresh: async () => {
+        mark('stage: the census root was superseded; reading the newest census')
+        progress('pass', 'A voter registered meanwhile: proving the staging pass again against the newest census')
+        const { client } = requireClient()
+        const newest = await client.getCensus(e3Id)
+        if (newest.leaves.length < passCensus.leaves.length) throw new Error('The census read from Aztec is older than the one already used; try again.')
+        passCensus = { leaves: newest.leaves, root: newest.root }
+      },
+      onWait: (reason) =>
+        progress('staging', reason === 'registrations' ? 'Waiting for the server to see the latest registrations…' : 'The server is busy; sending the staging pass again shortly…'),
+    }),
   )
 
   // Each part after the server's answer is timed on its own: a phone showed 30 s here while the server answered in under a second.

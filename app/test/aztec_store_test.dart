@@ -1,4 +1,5 @@
 import 'package:app/src/aztec/aztec_store.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -83,5 +84,40 @@ void main() {
     final again = PollMemory.fromJson(memory.toJson());
     expect((again.masks.single.tx, again.masks.single.slot, again.masks.single.outcome), ('0xm', '0xslot', VoteOutcome.included));
     expect(PollMemory.fromJson({'staging_used': 2}).masks, isEmpty);
+  });
+
+  group('staging counters survive a restore of either place that keeps them', () {
+    test('the larger of the poll file and the keystore counts', () {
+      expect(combineStagingUsed(0, 3), 3);
+      expect(combineStagingUsed(5, 3), 5);
+      expect(combineStagingUsed(0, 0), 0);
+      expect(parseStagingUsed(null), 0);
+      expect(parseStagingUsed('garbage'), 0);
+      expect(parseStagingUsed('-2'), 0);
+      expect(parseStagingUsed('4'), 4);
+    });
+
+    test('the keystore keeps the counter next to the slot key, never lowers it, and each network has its own', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      final testnet = AztecSecrets();
+      final mainnet = AztecSecrets(namespace: 'mainnet');
+      final poll = BigInt.from(7);
+      expect(await testnet.stagingUsed(poll), 0);
+      await testnet.raiseStagingUsed(poll, 3);
+      await testnet.raiseStagingUsed(poll, 2);
+      expect(await testnet.stagingUsed(poll), 3);
+      expect(await mainnet.stagingUsed(poll), 0);
+      expect(await testnet.stagingUsed(BigInt.from(8)), 0);
+    });
+
+    test('a phone restored from a backup that has the slot key but lost the poll file keeps its counter', () async {
+      // The poll file as it was before the restore; the keystore entry was restored with the slot key.
+      final file = PollMemory(stagingUsed: 4);
+      final restoredFile = PollMemory.fromJson(file.toJson());
+      expect(restoredFile.stagingUsed, 4);
+      FlutterSecureStorage.setMockInitialValues({'staging_used_v1_7': '4'});
+      final fresh = PollMemory();
+      expect(combineStagingUsed(fresh.stagingUsed, await AztecSecrets().stagingUsed(BigInt.from(7))), 4);
+    });
   });
 }

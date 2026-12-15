@@ -57,6 +57,14 @@ describe('one retry, only for a missing answer', () => {
     expect([result, calls, retried]).toEqual(['attested', 2, ['stalled']])
   })
 
+  it('does not retry when the caller says its window is over', async () => {
+    let calls = 0
+    await expect(
+      retryOnNoAnswer(async () => { calls++; throw new NoAnswerError('stalled') }, undefined, () => false),
+    ).rejects.toBeInstanceOf(NoAnswerError)
+    expect(calls).toBe(1)
+  })
+
   it('gives up after the second missing answer, and never retries another failure', async () => {
     let calls = 0
     await expect(retryOnNoAnswer(async () => { calls++; throw new NoAnswerError('stalled') })).rejects.toBeInstanceOf(NoAnswerError)

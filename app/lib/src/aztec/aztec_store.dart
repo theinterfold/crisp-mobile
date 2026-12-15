@@ -43,6 +43,7 @@ class AztecSecrets {
 
   String get _account => namespacedKey(namespace, 'aztec_account_v1');
   String _slotName(BigInt e3Id) => namespacedKey(namespace, 'slot_key_v1_$e3Id');
+  String _stagingName(BigInt e3Id) => namespacedKey(namespace, 'staging_used_v1_$e3Id');
 
   Future<AztecAccountKeys?> account() async {
     final stored = await _storage.read(key: _account);
@@ -69,6 +70,29 @@ class AztecSecrets {
     return SlotKey(key.privateKey, key.address);
   }
 }
+
+extension StagingCounters on AztecSecrets {
+  /// How many staging passes this phone has used for the poll, as kept NEXT TO the slot key. The poll memory file (`aztec-polls.json`) holds
+  /// the same count, but it is restored apart from the keystore (the OS backs up a file and a keystore entry on its own terms): a slot key
+  /// that comes back without its counter would stage with spent passes and be refused ("already used") until it had walked past them.
+  Future<int> stagingUsed(BigInt e3Id) async => parseStagingUsed(await _storage.read(key: _stagingName(e3Id)));
+
+  /// Keeps [used] as the count of passes used, never lowering it.
+  Future<void> raiseStagingUsed(BigInt e3Id, int used) async {
+    if (await stagingUsed(e3Id) >= used) return;
+    await _storage.write(key: _stagingName(e3Id), value: '$used');
+  }
+}
+
+/// A counter read back from the keystore: anything that is not a non-negative integer counts as none (the poll memory file still has it).
+int parseStagingUsed(String? stored) {
+  final used = stored == null ? null : int.tryParse(stored);
+  return used == null || used < 0 ? 0 : used;
+}
+
+/// The passes used for a poll, from the two places that keep the count (the poll memory file and the keystore): the larger, because
+/// whichever was restored without the other is the older.
+int combineStagingUsed(int inMemoryFile, int inKeystore) => inMemoryFile > inKeystore ? inMemoryFile : inKeystore;
 
 class SlotKey {
   SlotKey(this.privateKey, this.address);

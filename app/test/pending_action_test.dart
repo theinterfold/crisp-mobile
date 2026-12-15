@@ -113,6 +113,16 @@ void main() {
       expect(resumed.spentPasses, [2, 3]);
     });
 
+    test('a failed transaction lost the race for its slot when the contract says the parent is not the head', () {
+      expect(isLostRace('The transaction reverted: APP_LOGIC_REVERTED. Assertion failed: parent is not the slot head', headMoved: false), isTrue);
+      // A dropped transaction does not say why: only a head that moved makes it a lost race.
+      expect(isLostRace('The node dropped the transaction.', headMoved: true), isTrue);
+      expect(isLostRace('The node dropped the transaction.', headMoved: false), isFalse);
+      expect(isLostRace('The transaction reverted: APP_LOGIC_REVERTED. Assertion failed: attestation expired', headMoved: true), isFalse);
+      expect(isLostRace(null, headMoved: true), isFalse);
+      expect(lostRaceAttempts, 3);
+    });
+
     test('the next counter is never one the phone already used', () {
       expect(nextStagingCounter(2, 0), 3);
       expect(nextStagingCounter(2, 7), 7);
