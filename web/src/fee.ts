@@ -2,7 +2,7 @@
 //
 // How the engine's Aztec session pays its fees (the poll web app has the same in crisp-signal/app/src/lib/fee.ts).
 //
-// - No `fpc` (the testnet): the network's SponsoredFPC, which pays for every transaction.
+// - No `fpc` (a testnet without a CrispFpc): the network's SponsoredFPC, which pays for every transaction.
 // - An `fpc` (mainnet has no SponsoredFPC and the host never falls back to one): our `CrispFpc` (crisp repo,
 //   extensions/aztec/contracts/crisp_fpc), which pays for a transaction that carries a ticket: a single-use voucher the CRISP server
 //   (`ticketUrl` = `{server}/voting/remote-input/fee-ticket`) signs for the throwaway account that sends the transaction, after checking

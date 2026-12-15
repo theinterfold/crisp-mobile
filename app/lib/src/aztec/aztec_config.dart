@@ -16,7 +16,7 @@ class AztecPollConfig {
     this.serverUrl = 'https://private-crisp.theinterfold.com/aztec',
     this.chainId = 11155111,
     this.rpcOverride,
-    this.board = '0x9a4cFc4df48328c5c7212C88984BD75D8281A869',
+    this.board = '0x1564dA6aF49A18F0a8E394150d3f4f370F82b084',
     this.interfold = '0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB',
     this.aztecNodeUrl = 'https://aztec-testnet.drpc.org',
     this.aztecExplorerUrl = 'https://testnet.aztecscan.xyz',
@@ -58,8 +58,8 @@ class AztecPollConfig {
         allowMockDocuments = false,
         siteUrl = _mainnetSite;
 
-  /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`, and an optional `TESTNET_FEE_FPC` turns on the CrispFpc on the testnet, and a mainnet build needs
-  /// `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
+  /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`. A testnet build may add
+  /// `TESTNET_FEE_FPC` (the CrispFpc instead of the SponsoredFPC). A mainnet build needs `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
   /// `MAINNET_AZTEC_EXPLORER_URL`, `MAINNET_IPFS_GATEWAY`). Throws a [StateError] naming everything that is missing or wrong.
   factory AztecPollConfig.fromDefines(Map<String, String> defines) {
     final network = defines['NETWORK'] ?? 'testnet';

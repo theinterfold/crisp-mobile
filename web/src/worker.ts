@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //
 // The Aztec side of the CRISP poll flow, as the poll web app runs it (crisp-signal/app/src/lib/{aztec,vote}.ts): an embedded wallet
-// (PXE) with a Schnorr initializerless account, sponsored fees (SponsoredFPC), the `CrispAztec` contract, the staging pass and the
+// (PXE) with a Schnorr initializerless account, sponsored fees (SponsoredFPC, or the CrispFpc), the `CrispAztec` contract, the staging pass and the
 // `register` / `cast` transactions. It runs in a Web Worker: the CRISP SDK compiles WebAssembly synchronously, which a WebView refuses
 // on the main thread, and the PXE runs long synchronous circuit code. Every Barretenberg call goes to the host (native-bb.ts).
 //
@@ -63,8 +63,8 @@ async function timed<T>(name: string, timings: Record<string, number>, fn: () =>
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * `feeFpc` (the `CrispFpc` that pays, unset on the testnet) and `feeTicketUrl` (the CRISP server's `/voting/remote-input/fee-ticket`) are the
- * network's fee settings: see `fee.ts`. A mainnet host always passes both; the testnet passes neither and is paid by the SponsoredFPC.
+ * `feeFpc` (the `CrispFpc` that pays, unset where the SponsoredFPC pays) and `feeTicketUrl` (the CRISP server's `/voting/remote-input/fee-ticket`) are the
+ * network's fee settings: see `fee.ts`. A mainnet host always passes both; a testnet host passes both only when it has a CrispFpc, else neither and the SponsoredFPC pays.
  */
 type Config = { nodeUrl: string; aztecContract: Hex; interfold: Address; feeFpc?: string; feeTicketUrl?: string }
 let config: Config | undefined
@@ -855,7 +855,7 @@ async function confirm(args: Json): Promise<Json> {
 async function emptyTransaction(args: Json): Promise<Json> {
   const { session } = requireClient()
   if (session.feeSetup.kind === 'fpc') {
-    throw new Error("The test transaction is only available where Aztec's SponsoredFPC pays (the testnet): our fee payer sponsors only registrations and ballots.")
+    throw new Error("The test transaction is only available where Aztec's SponsoredFPC pays (a testnet build without a CrispFpc): our fee payer sponsors only registrations and ballots.")
   }
   const { BatchCall } = await import('@aztec-labs/aztec.js/contracts')
   const timings: Record<string, number> = {}

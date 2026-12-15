@@ -17,7 +17,7 @@ void main() {
   test('testnet is the default and keeps the values the app always had', () {
     final config = AztecPollConfig.fromDefines(const {});
     expect(config.network, PollNetwork.testnet);
-    expect(config.board, '0x9a4cFc4df48328c5c7212C88984BD75D8281A869');
+    expect(config.board, '0x1564dA6aF49A18F0a8E394150d3f4f370F82b084');
     expect(config.chainId, 11155111);
     expect(config.paramSet, 4);
     expect(config.aztecNetwork, 'aztec_testnet');
@@ -50,6 +50,11 @@ void main() {
       () => AztecPollConfig.fromDefines({...mainnetDefines, 'MAINNET_FEE_FPC': '', 'TESTNET_FEE_FPC': '0x${'ab' * 32}'}),
       throwsA(isA<StateError>().having((e) => e.message, 'message', contains('MAINNET_FEE_FPC is not set'))),
     );
+  });
+
+  test('mainnet with both FPC defines set uses MAINNET_FEE_FPC', () {
+    final config = AztecPollConfig.fromDefines({...mainnetDefines, 'TESTNET_FEE_FPC': '0x${'ab' * 32}'});
+    expect(config.feeFpc, mainnetDefines['MAINNET_FEE_FPC']);
   });
 
   test('mainnet takes the required deployments and fixes the rest', () {

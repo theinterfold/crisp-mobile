@@ -136,7 +136,8 @@ class _PollsPageState extends State<PollsPage> {
           subtitle: 'Secret-ballot signalling with verified eligibility. Each eligible passport or national ID counts for one encrypted vote; only the final tally is ever decrypted.',
         ),
         // Debug builds only (`--dart-define=DIAG_ACTION=true`): an empty Aztec transaction through the background and resume machinery.
-        if (const bool.fromEnvironment('DIAG_ACTION')) ...[
+        // Hidden where our CrispFpc pays: it sponsors only registrations and ballots, so the engine refuses the empty transaction.
+        if (const bool.fromEnvironment('DIAG_ACTION') && widget.polls.config.feeFpc == null) ...[
           DiagnosticPanel(polls: widget.polls),
           const SizedBox(height: 16),
         ],

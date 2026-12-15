@@ -95,7 +95,7 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 
 1. The app reads the poll and its rules from Ethereum, and the round from Aztec's public logs.
 2. The engine builds the same request as `crisp-signal/app/src/lib/zkpassport.ts`: domain
-   `poll.theinterfold.com`, the program's `scopeOf(e3Id)`, `compressed` mode, `NON_SALTED`
+   `AztecPollConfig.zkPassportDomain` (`poll-testnet.theinterfold.com` on the testnet, the mainnet define on mainnet), the program's `scopeOf(e3Id)`, `compressed` mode, `NON_SALTED`
    identifier, `age >= minAge`, nationality rule, `bind(user_address, <Aztec address>)`, `bind(chain, <Aztec network>)`.
    The proof is bound to the Aztec account and to the network (`bind(chain, aztec_testnet)`):
    `AztecPollConfig.zkPassportAztecNetwork` is `aztec_testnet`, which the CrispAztec of the board (CRISP PR #27)
@@ -115,7 +115,7 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 The bridge server tells the ZKPassport app the `Origin` header of the request's creator. The app
 compares it with the request domain. A WebView page can only send `http://127.0.0.1:<port>`.
 So the page's `WebSocket` for `wss://bridge.zkpassport.id` is a proxy (`wsproxy.ts`), and the app
-opens the real socket with `Origin: https://poll.theinterfold.com`.
+opens the real socket with `Origin: https://<zkPassportDomain>` (`AztecPollConfig.bridgeOrigin`: `https://poll-testnet.theinterfold.com` on the testnet).
 
 `dart:io` writes header names in lower case, and the server reads only the exact name `Origin`. The
 app does the upgrade by hand and keeps the case (`HttpHeaders.add(..., preserveHeaderCase: true)`).
