@@ -538,7 +538,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         ]),
         const SizedBox(height: 8),
         const Text(
-          'Your encrypted ballot is on Aztec. Your vote is secret. Not even an individual member of the committee can decrypt it. Only the final tally is decrypted.',
+          'Your encrypted ballot is on Aztec (confirmed once proven). Your vote is secret. Not even an individual member of the committee can decrypt it. Only the final tally is decrypted.',
           style: AppText.bodyMuted,
         ),
         const SizedBox(height: 12),
@@ -584,7 +584,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           Text(
             done
                 ? (s.confirmation == CastConfirmation.included
-                    ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${mask ? 'It does not change anyone\'s choice.' : 'Your vote is secret.'}'
+                    ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${s.headNote} ${mask ? 'It does not change anyone\'s choice.' : 'Your vote is secret.'}'
                     : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for the block that includes it. ${mask ? 'It does not change anyone\'s choice.' : 'Your vote is secret.'}')
                 : (s.resuming
                     ? 'Carrying on from the progress saved on this phone${s.restored.isEmpty ? '' : ': ${s.restored.map((r) => castStepLabel(r, mask: mask).toLowerCase()).join(', ')} are not repeated'}.'

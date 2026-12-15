@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import { describe, expect, it } from 'vitest'
+import { RATE_MAX_MS, RATE_START_MS, RATE_WAIT_MS, ROOT_RETRY_MS, ROOT_WAIT_MS, STALE_RETRIES, classifyRefusal, stageWithRefusals } from './staging-retry'
+
+const refusal = (status: number | string, body: string) => new Error(`CRISP server input staging failed (${status}): ${body}`)
+const USED = refusal(400, 'The staging pass was already used')
+const UNKNOWN = refusal(400, 'The staging pass names a census root this round has not had')
+const STALE = refusal(400, 'The staging pass names a census root this round has superseded; prove against the newest census')
+const BUSY = refusal(429, 'This round is receiving too many staging passes, try again shortly')
+
+function harness(outcomes: (Error | 'ok')[]) {
+  const proved: number[] = []
+  const sent: string[] = []
+  const sleeps: number[] = []
+  const waits: string[] = []
+  let census = 1
+  let clock = 0
+  const run = () =>
+    stageWithRefusals({
+      prove: async () => {
+        proved.push(census)
+        return `pass-${census}`
+      },
+      stage: async (pass) => {
+        sent.push(pass)
+        const next = outcomes.shift()
+        if (next === undefined || next === 'ok') return 'attested'
+        throw next
+      },
+      refresh: async () => void census++,
+      onWait: (reason) => waits.push(reason),
+      sleep: async (ms) => {
+        sleeps.push(ms)
+        clock += ms
+      },
+      now: () => clock,
+    })
+  return { run, proved, sent, sleeps, waits }
+}
+
+describe('classifyRefusal', () => {
+  it('reads the status and the refusal', () => {
+    expect(classifyRefusal(USED)).toBe('tag-used')
+    expect(classifyRefusal(UNKNOWN)).toBe('unknown-root')
+    expect(classifyRefusal(STALE)).toBe('stale-root')
+    expect(classifyRefusal(BUSY)).toBe('rate-limited')
+    expect(classifyRefusal(refusal('400 Bad Request', 'The staging pass names a census root this round has superseded'))).toBe('stale-root')
+    expect(classifyRefusal(refusal(400, 'The staging pass proof is invalid'))).toBe('other')
+    expect(classifyRefusal(refusal(503, 'The staging pass was already used'))).toBe('other')
+    expect(classifyRefusal(new Error('network down'))).toBe('other')
+  })
+})
+
+describe('stageWithRefusals', () => {
+  it('stages a pass the server accepts', async () => {
+    const h = harness(['ok'])
+    expect(await h.run()).toBe('attested')
+    expect(h.proved).toEqual([1])
+  })
+
+  it('re-proves against a fresh census on a superseded root and sends the new pass', async () => {
+    const h = harness([STALE, 'ok'])
+    expect(await h.run()).toBe('attested')
+    expect(h.proved).toEqual([1, 2])
+    expect(h.sent).toEqual(['pass-1', 'pass-2'])
+  })
+
+  it('gives up after STALE_RETRIES re-proofs', async () => {
+    const h = harness(Array.from({ length: STALE_RETRIES + 2 }, () => STALE))
+    await expect(h.run()).rejects.toBe(STALE)
+    expect(h.proved).toHaveLength(STALE_RETRIES + 1)
+  })
+
+  it('resends the same pass while the root is unknown, until the wait is over', async () => {
+    const h = harness([UNKNOWN, UNKNOWN, 'ok'])
+    await h.run()
+    expect(h.sent).toEqual(['pass-1', 'pass-1', 'pass-1'])
+    expect(h.sleeps).toEqual([ROOT_RETRY_MS, ROOT_RETRY_MS])
+    expect(h.waits).toEqual(['registrations', 'registrations'])
+
+    const never = harness(Array.from({ length: 1000 }, () => UNKNOWN))
+    await expect(never.run()).rejects.toBe(UNKNOWN)
+    expect(never.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(ROOT_WAIT_MS)
+    expect(never.proved).toEqual([1])
+  })
+
+  it('backs off on 429 and resends the same pass', async () => {
+    const h = harness([BUSY, BUSY, BUSY, BUSY, BUSY, BUSY, 'ok'])
+    await h.run()
+    expect(h.sleeps).toEqual([RATE_START_MS, 10_000, 20_000, 40_000, RATE_MAX_MS, RATE_MAX_MS])
+    expect(new Set(h.sent).size).toBe(1)
+    expect(h.proved).toEqual([1])
+
+    const never = harness(Array.from({ length: 1000 }, () => BUSY))
+    await expect(never.run()).rejects.toBe(BUSY)
+    expect(never.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(RATE_WAIT_MS - RATE_MAX_MS)
+  })
+
+  it('leaves a spent tag and every other refusal to the host', async () => {
+    await expect(harness([USED]).run()).rejects.toBe(USED)
+    const invalid = refusal(400, 'The staging pass proof is invalid')
+    await expect(harness([invalid]).run()).rejects.toBe(invalid)
+  })
+})

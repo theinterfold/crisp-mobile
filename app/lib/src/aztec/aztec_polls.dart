@@ -222,6 +222,18 @@ class AztecPolls {
 
   final _confirming = <String, Future<VoteConfirmation>>{};
 
+  /// The staging passes used for the poll: the larger of the two counts this phone keeps (the poll memory file and the keystore entry next to
+  /// the slot key), so a restore that brought back only one of them does not start the counter again from zero.
+  Future<int> stagingUsed(BigInt e3Id) async => combineStagingUsed((await memory.read(e3Id)).stagingUsed, await secrets.stagingUsed(e3Id));
+
+  /// Consumes staging pass [counter] before it is staged with: a refused or lost staging used it.
+  Future<void> takeStagingPass(BigInt e3Id, int counter) async {
+    await secrets.raiseStagingUsed(e3Id, counter + 1);
+    await memory.update(e3Id, (m) {
+      if (m.stagingUsed < counter + 1) m.stagingUsed = counter + 1;
+    });
+  }
+
   /// Follows one ballot (a vote or a mask) the node accepted until a receipt settles it, and records the outcome per transaction in the
   /// phone's memory. One follower per transaction, whoever asks (the session that sent it, or the poll page after a restart).
   ///
@@ -936,6 +948,10 @@ String castStepLabel(CastStep step, {required bool mask}) => switch (step) {
 /// inclusion in a block is confirmed in the background.
 enum CastConfirmation { pending, included, failed }
 
+/// What Aztec's logs show of an included input: it is the end of its slot's chain (`head`), something was added to the slot after it
+/// (`superseded`, for instance a mask), or the logs do not show it yet (`unseen`). Either way it counts only once its epoch is proven.
+enum HeadStatus { head, superseded, unseen }
+
 /// What a cast needs from the checks of the round, for the steps after them.
 class _CastContext {
   _CastContext({required this.slot, required this.slotKey, required this.status, required this.credits, required this.wiring});
@@ -1000,6 +1016,16 @@ class CastSession extends ChangeNotifier {
   /// The inclusion of [txHash] in a block, confirmed after the node accepted it. `failed` also sets [error] and undoes the vote in memory.
   CastConfirmation confirmation = CastConfirmation.pending;
   int? blockNumber;
+
+  /// Whether Aztec shows the included input as the end of its slot's chain; `null` until a receipt said included.
+  HeadStatus? headStatus;
+
+  /// The parent the sent ballot named and the hash of its ciphertext: what tells a lost race (the head moved) and the slot head apart.
+  int? _sentParent;
+  String? _sentHash;
+
+  /// How many times this session made the ballot again because another input landed on the slot first.
+  int _lostRaces = 0;
   bool _disposed = false;
   final stopwatch = Stopwatch();
 
@@ -1047,6 +1073,12 @@ class CastSession extends ChangeNotifier {
     stopwatch.start();
     _perfFrom;
     await _hold.acquire(detail);
+    await _runGuarded();
+  }
+
+  /// The run itself, from the checks to the node's acceptance; again, from scratch, when the ballot lost the race for its slot.
+  Future<void> _runGuarded() async {
+    stopwatch.start();
     final progress = _polls.engine.progress.listen((p) {
       if (step == CastStep.transaction) _enter(CastStep.transaction, RegistrationSession._progressText(p));
     });
@@ -1174,7 +1206,7 @@ class CastSession extends ChangeNotifier {
     final wiring = await _timed('server wiring', () => polls.serverWiring());
     final memory = await polls.memory.read(e3Id);
     // A ballot that spent a pass already is not counted again.
-    if ((saved == null || saved.phase.index <= PendingPhase.proved.index) && memory.stagingUsed >= wiring.stagingMaxRequests) {
+    if ((saved == null || saved.phase.index <= PendingPhase.proved.index) && await polls.stagingUsed(e3Id) >= wiring.stagingMaxRequests) {
       throw PollBlocked('This slot has used all ${wiring.stagingMaxRequests} ballots and masks the CRISP server accepts from one voter in a poll.');
     }
 
@@ -1377,7 +1409,7 @@ class CastSession extends ChangeNotifier {
     final e3Id = poll.e3Id;
     final polls = _polls;
     final maxRequests = context.wiring.stagingMaxRequests;
-    final used = (await polls.memory.read(e3Id)).stagingUsed;
+    final used = await polls.stagingUsed(e3Id);
     if (action.stagingCounter == null) {
       action.beginStaging(used);
     } else if (action.phase == PendingPhase.staged) {
@@ -1393,9 +1425,7 @@ class CastSession extends ChangeNotifier {
       _enter(CastStep.pass, 'Proving you hold a registered slot, without saying which${action.spentPasses.isEmpty ? '' : ' (pass #$counter)'}');
       await polls.pending.store.write(action);
       // The counter is consumed before staging: a refused or lost staging used its pass.
-      await polls.memory.update(e3Id, (m) {
-        if (m.stagingUsed < counter + 1) m.stagingUsed = counter + 1;
-      });
+      await polls.takeStagingPass(e3Id, counter);
       final Map<String, dynamic> staged;
       try {
         staged = await polls.engine.call(
@@ -1422,7 +1452,7 @@ class CastSession extends ChangeNotifier {
         if (!isTagUsed(refused.message)) rethrow;
         // The server has this pass already (a request of an earlier run reached it): spent, not an error.
         polls.engine.trace('staging: the server already has pass #$counter; it is spent, taking the next');
-        action.abandonPass(nextStagingCounter(counter, (await polls.memory.read(e3Id)).stagingUsed));
+        action.abandonPass(nextStagingCounter(counter, await polls.stagingUsed(e3Id)));
         continue;
       }
       debugPrint('[polls] staging ${staged['timings']}');
@@ -1482,6 +1512,8 @@ class CastSession extends ChangeNotifier {
     final ciphertext = action.ciphertext;
     final encryptedVoteHash = action.attestation?['encryptedVoteHash'] as String?;
     txHash = hash;
+    _sentParent = action.parentIndexPlusOne;
+    _sentHash = encryptedVoteHash?.toLowerCase();
     // From here the slot's head is this ciphertext, whatever happens next.
     await polls.memory.update(poll.e3Id, (m) {
       if (m.hasBallot(hash)) return;
@@ -1512,6 +1544,69 @@ class CastSession extends ChangeNotifier {
     super.dispose();
   }
 
+  Future<Map<String, dynamic>?> _slotHead() async {
+    final slot = maskedSlot ?? (await _polls.secrets.slotKey(poll.e3Id))?.address;
+    if (slot == null) return null;
+    final answer = await _polls.engine.call('slotHead', {'e3Id': poll.e3Id.toString(), 'slot': slot, if (_sentHash != null) 'encryptedVoteHash': _sentHash});
+    return answer;
+  }
+
+  /// Whether the slot's head is no longer the parent the failed ballot named. A failed read says nothing, so it is "no".
+  Future<bool> _headMoved() async {
+    try {
+      final head = (await _slotHead())?['head'] as Map<String, dynamic>?;
+      final now = head == null ? 0 : (head['index'] as num).toInt() + 1;
+      return now != _sentParent;
+    } catch (cause) {
+      debugPrint('[polls] could not read the slot head: $cause');
+      return false;
+    }
+  }
+
+  /// Where the included input stands in its slot's chain, from Aztec's logs.
+  Future<HeadStatus> _headStatusOf() async {
+    for (var attempt = 1; attempt <= 3; attempt++) {
+      try {
+        final answer = await _slotHead();
+        final head = answer?['head'] as Map<String, dynamic>?;
+        if (head != null && (head['encryptedVoteHash'] as String).toLowerCase() == _sentHash) return HeadStatus.head;
+        if (answer?['contains'] == true) return HeadStatus.superseded;
+      } catch (cause) {
+        debugPrint('[polls] could not confirm the slot head: $cause');
+      }
+      if (attempt < 3) await Future<void>.delayed(const Duration(seconds: 4));
+    }
+    return HeadStatus.unseen;
+  }
+
+  /// What the panel says of the input's place on Aztec once it is included.
+  String get headNote => switch (headStatus) {
+        HeadStatus.head => "Aztec shows it as the slot's latest input; confirmed once proven.",
+        HeadStatus.superseded => 'Another input (for example a mask) was added to the slot after it; confirmed once proven.',
+        HeadStatus.unseen => 'Aztec has not shown it in its logs yet; confirmed once proven.',
+        null => 'Confirmed once proven.',
+      };
+
+  /// The session starts over for the next attempt after a lost race: nothing of the failed one is shown.
+  void _resetForLostRace() {
+    step = CastStep.check;
+    detail = 'Another input landed on the slot first: reading its head again (attempt ${_lostRaces + 1})';
+    error = null;
+    errorDetail = null;
+    errorReport = null;
+    txHash = null;
+    confirmation = CastConfirmation.pending;
+    blockNumber = null;
+    headStatus = null;
+    resuming = false;
+    restored.clear();
+    startedAt.clear();
+    hasSavedProgress = false;
+    actionId = null;
+    _hold.step(CastStep.check.index, detail);
+    notifyListeners();
+  }
+
   /// Follows the ballot until a receipt settles it (see [AztecPolls.confirmBallot]). One that failed is already out of the phone's memory
   /// (as the current vote, or as the last mask); the voter is told to send it again.
   Future<void> _watch(String hash) async {
@@ -1529,15 +1624,34 @@ class CastSession extends ChangeNotifier {
       return;
     }
     timings['confirm'] = watch.elapsedMilliseconds;
+    var giveUp = false;
+    if (result.outcome == VoteOutcome.failed && !_disposed) {
+      // Another input landed on the slot between reading its head and the transaction: the contract refuses an input whose parent is not the
+      // head. The ballot is made again against the new head (its failed record is already out of the phone's memory), a few times.
+      if (isLostRace(result.reason, headMoved: await _headMoved())) {
+        if (_lostRaces + 1 < lostRaceAttempts) {
+          _lostRaces++;
+          _polls.engine.trace('cast tx $hash lost the race for its slot (${result.reason}); making the ballot again (attempt ${_lostRaces + 1})');
+          _resetForLostRace();
+          await _runGuarded();
+          return;
+        }
+        giveUp = true;
+      }
+    }
     await _hold.release(success: result.outcome == VoteOutcome.included);
     if (result.outcome == VoteOutcome.included) {
       confirmation = CastConfirmation.included;
       blockNumber = result.blockNumber;
+      if (!_disposed) notifyListeners();
+      headStatus = await _headStatusOf();
     } else {
       confirmation = CastConfirmation.failed;
-      error = isMask
-          ? 'Aztec did not include your mask: ${result.reason}. Nothing else changed. Add it again.'
-          : 'Aztec did not include your ballot: ${result.reason}. Your vote was not counted. Vote again.';
+      error = giveUp
+          ? lostRaceGiveUp
+          : isMask
+              ? 'Aztec did not include your mask: ${result.reason}. Nothing else changed. Add it again.'
+              : 'Aztec did not include your ballot: ${result.reason}. Your vote was not counted. Vote again.';
     }
     debugPrint('[polls] cast tx $hash ${confirmation.name} in ${watch.elapsedMilliseconds} ms');
     if (!_disposed) notifyListeners();
