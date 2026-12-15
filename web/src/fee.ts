@@ -185,7 +185,7 @@ export const ticketLive = (ticket: Ticket, nowSeconds = Date.now() / 1000): bool
 export type HeldTicket = { ticket?: Ticket }
 
 /** The chain refused the transaction because its ticket was already spent (the ticket's nullifier exists). */
-export const isTicketSpent = (error: unknown): boolean => error instanceof Error && /nullifier|already (exist|spent|used)/i.test(error.message)
+export const isTicketSpent = (error: unknown): boolean => error instanceof Error && /existing nullifier/i.test(error.message)
 
 /**
  * The `fee` of ONE transaction sent from `account`. With an FPC the ticket is asked of the CRISP server for `request` and `account`

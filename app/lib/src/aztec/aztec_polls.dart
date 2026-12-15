@@ -14,6 +14,7 @@ import 'aztec_store.dart';
 import 'background_work.dart';
 import 'engine.dart';
 import 'param_sets.dart';
+import 'passport_event_gate.dart';
 import 'passport_link.dart';
 import 'pending_action.dart';
 import 'poll_models.dart';
@@ -654,9 +655,9 @@ class RegistrationSession extends ChangeNotifier {
   bool _cancelled = false;
   int _restartsSurvived = 0;
 
-  /// The id of the ZKPassport request this session started (null until the engine answered): the engine holds one request at a time, and an
-  /// event of another one (a session this one replaced, or that replaced it) is not this session's.
-  String? _requestId;
+  /// Lets through only the events of the ZKPassport request this session started: the engine holds one request at a time, an event of
+  /// another one (a session this one replaced, or that replaced it) is not this session's, and events before `passport.start` answers are held.
+  final _passportGate = PassportEventGate();
 
   /// Held from the start to the outcome of the registration transaction (done, failed or cancelled), not to the end of [run]: [run] returns
   /// once the ZKPassport app is open, and the proof and the transaction come later.
@@ -796,13 +797,16 @@ class RegistrationSession extends ChangeNotifier {
       'circuitsVersion': requirements['circuitsVersion'],
       'returnDeepLink': _polls.config.returnLink,
     });
-    _requestId = request['requestId'] as String?;
+    final requestId = request['requestId'] as String?;
     if (_cancelled) return;
     url = request['url'] as String;
     _requestedAt = requestedAt;
     debugPrint('[polls] ZKPassport request ${request['requestId']}: $url');
     _set(RegistrationStep.waitingForPassport, 'Open the ZKPassport app to scan your document');
     if (_cancelled) return;
+    // The events that came before the engine answered, now that their request is known.
+    if (requestId == null) throw StateError('The engine started a ZKPassport request without an id.');
+    _passportGate.bind(requestId).forEach(_handlePassport);
     await openPassportApp();
   }
 
@@ -855,11 +859,10 @@ class RegistrationSession extends ChangeNotifier {
     return await PassportLauncher(trace: _polls.engine.trace).open(link) != PassportLaunch.failed;
   }
 
-  void _onPassport(Map<String, dynamic> event) {
+  void _onPassport(Map<String, dynamic> event) => _passportGate.accept(event).forEach(_handlePassport);
+
+  void _handlePassport(Map<String, dynamic> event) {
     if (_cancelled || !active) return;
-    // An event of another request than this session's is not its own (the engine holds one at a time).
-    final requestId = event['requestId'];
-    if (requestId != null && _requestId != null && requestId != _requestId) return;
     switch (event['event']) {
       case 'bridgeConnected':
         bridgeConnected = true;

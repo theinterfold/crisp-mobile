@@ -406,6 +406,7 @@ void main() {
       expect(isTicketSpent('Invalid tx: Existing nullifier 0x12'), isTrue);
       expect(isTicketSpent('the staging pass was already used'), isFalse);
       expect(isTicketSpent('the node did not answer'), isFalse);
+      expect(isTicketSpent('some other nullifier thing'), isFalse);
     });
   });
 }

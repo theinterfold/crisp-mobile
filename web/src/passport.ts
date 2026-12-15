@@ -4,6 +4,7 @@
 // and binding to the voter's Aztec address (and Aztec network, when configured); the same choice of the outer proof. The official SDK runs here, so the encrypted bridge
 // protocol is the official one. The request URL (`https://zkpassport.id/r?...`) is opened by the host as a universal link into the
 // ZKPassport app, with a return link back to this app.
+import { LatestRequest } from './latest-request'
 import type { ProofResult, ZKPassport } from '@zkpassport/sdk'
 
 type Json = Record<string, unknown>
@@ -116,6 +117,9 @@ export type PassportArgs = {
   returnDeepLink: string
 }
 
+/** Which start is the newest: one still in flight when it was cancelled or replaced does not install itself (see `latest-request.ts`). */
+const starts = new LatestRequest()
+
 let active: { zkPassport: ZKPassport; requestId: string; connected: boolean } | undefined
 
 /**
@@ -125,6 +129,8 @@ let active: { zkPassport: ZKPassport; requestId: string; connected: boolean } | 
  */
 export async function startPassportRequest(args: PassportArgs, emit: (event: Json) => void): Promise<{ url: string; requestId: string }> {
   cancelPassportRequest()
+  const token = starts.begin()
+  const stale = () => new Error('The ZKPassport request was cancelled before it started.')
   const aztecNetwork = checkAztecNetwork(args.aztecNetwork)
   keepBbCache()
   // Dynamic on purpose: the SDK is large and only voters who register load it.
@@ -143,6 +149,9 @@ export async function startPassportRequest(args: PassportArgs, emit: (event: Jso
     replayMissedMessages: true,
   })
 
+  // The SDK loaded and the request was made while this start was in flight: if the session was cancelled or replaced meanwhile, stop before
+  // anything below touches `active`.
+  if (!starts.isCurrent(token)) throw stale()
   if (rules.minAge > 0) query = query.gte('age', rules.minAge)
   // The verifier compares the committed list as given, so pass exactly the stored order.
   if (rules.nationalityMode === NATIONALITY.In) query = query.in('nationality', rules.countries as never)
@@ -180,6 +189,7 @@ export function passportState(): Json {
 }
 
 export function cancelPassportRequest() {
+  starts.cancel()
   if (active) active.zkPassport.cancelRequest(active.requestId)
   active = undefined
 }
