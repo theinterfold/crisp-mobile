@@ -127,14 +127,24 @@ let active: { zkPassport: ZKPassport; requestId: string; connected: boolean } | 
  * `rejected`, `error`, and `proof` with the selected outer proof. The bridge socket reconnects and replays missed messages on its own, so
  * a proof the phone sent while this app was in the background arrives when the app comes back.
  */
-export async function startPassportRequest(args: PassportArgs, emit: (event: Json) => void): Promise<{ url: string; requestId: string }> {
+/** Dynamic on purpose: the SDK is large and only voters who register load it. */
+const loadSdk = async () => {
+  const [{ ZKPassport, NullifierType }, { getProofData }] = await Promise.all([import('@zkpassport/sdk'), import('@zkpassport/utils')])
+  return { ZKPassport, NullifierType, getProofData }
+}
+
+export async function startPassportRequest(
+  args: PassportArgs,
+  emit: (event: Json) => void,
+  load: typeof loadSdk = loadSdk,
+): Promise<{ url: string; requestId: string }> {
   cancelPassportRequest()
   const token = starts.begin()
   const stale = () => new Error('The ZKPassport request was cancelled before it started.')
   const aztecNetwork = checkAztecNetwork(args.aztecNetwork)
+  if (!/^0x[0-9a-fA-F]+$/.test(args.aztecAddress)) throw new Error('The Aztec address is not hex.')
   keepBbCache()
-  // Dynamic on purpose: the SDK is large and only voters who register load it.
-  const [{ ZKPassport, NullifierType }, { getProofData }] = await Promise.all([import('@zkpassport/sdk'), import('@zkpassport/utils')])
+  const { ZKPassport, NullifierType, getProofData } = await load()
   const zkPassport = new ZKPassport(args.domain)
   const { rules } = args
   let query = await zkPassport.request({
@@ -149,17 +159,19 @@ export async function startPassportRequest(args: PassportArgs, emit: (event: Jso
     replayMissedMessages: true,
   })
 
-  // The SDK loaded and the request was made while this start was in flight: if the session was cancelled or replaced meanwhile, stop before
-  // anything below touches `active`.
-  if (!starts.isCurrent(token)) throw stale()
   if (rules.minAge > 0) query = query.gte('age', rules.minAge)
   // The verifier compares the committed list as given, so pass exactly the stored order.
   if (rules.nationalityMode === NATIONALITY.In) query = query.in('nationality', rules.countries as never)
   if (rules.nationalityMode === NATIONALITY.Out) query = query.out('nationality', rules.countries as never)
 
-  if (!/^0x[0-9a-fA-F]+$/.test(args.aztecAddress)) throw new Error('The Aztec address is not hex.')
   const bound = query.bind('user_address', args.aztecAddress as `0x${string}`)
   const request = (aztecNetwork === undefined ? bound : bound.bind('chain', aztecNetwork)).done()
+  // The SDK loaded and the request was made while this start was in flight: if the session was cancelled or replaced meanwhile, the request
+  // it made (its bridge is already open) is cancelled and nothing below touches `active`, which a newer request may hold.
+  if (!starts.isCurrent(token)) {
+    zkPassport.cancelRequest(request.requestId)
+    throw stale()
+  }
   active = { zkPassport, requestId: request.requestId, connected: false }
   // Every event names its request, so the host can ignore one of a request it has since replaced.
   const send = emit

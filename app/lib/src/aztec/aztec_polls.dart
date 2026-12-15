@@ -726,6 +726,8 @@ class RegistrationSession extends ChangeNotifier {
   }
 
   Future<void> _run() async {
+    // A retry of the run (the engine restarted) starts with a clean gate: nothing of the earlier request's id or early events carries over.
+    _passportGate.reset();
     final scope = poll.scope;
     if (scope == null) throw PollBlocked('The poll has no ZKPassport scope. Pull down to refresh and try again.');
     final status = await _polls.roundStatus(poll);

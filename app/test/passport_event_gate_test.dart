@@ -29,4 +29,19 @@ void main() {
     }
     expect(gate.bind('mine'), hasLength(3));
   });
+
+  test('a reset gate starts clean: no request id and no held events of the earlier run', () {
+    final gate = PassportEventGate();
+    gate.accept(_event('proof', 'earlier'));
+    gate.bind('earlier');
+    expect(gate.accept(_event('proof', 'earlier')), hasLength(1));
+
+    gate.reset();
+    expect(gate.requestId, isNull);
+    // The earlier request's late event is held again (the id is unknown), and is dropped when the new request's id is bound.
+    expect(gate.accept(_event('proof', 'earlier')), isEmpty);
+    expect(gate.bind('later'), isEmpty);
+    expect(gate.accept(_event('proof', 'earlier')), isEmpty);
+    expect(gate.accept(_event('proof', 'later')), hasLength(1));
+  });
 }
