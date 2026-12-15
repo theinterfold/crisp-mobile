@@ -57,32 +57,33 @@ export async function stageWithRefusals<Pass, Attestation>(args: StageWithRefusa
   let rateDeadline: number | undefined
   let ratePause = RATE_START_MS
   let reproved = 0
+  // The earliest window still open: a pass is never sent, nor waited for, past any of them.
+  const limit = () => Math.min(rootDeadline ?? Infinity, rateDeadline ?? Infinity)
+  const pause = async (error: unknown, ms: number, reason: 'registrations' | 'rate-limit') => {
+    if (now() >= limit()) throw error
+    args.onWait?.(reason)
+    await sleep(Math.min(ms, limit() - now()))
+    if (now() >= limit()) throw error
+  }
   for (;;) {
     try {
       return await args.stage(pass)
     } catch (error) {
       switch (classifyRefusal(error)) {
         case 'stale-root':
-          if (reproved >= STALE_RETRIES) throw error
+          if (reproved >= STALE_RETRIES || now() >= limit()) throw error
           reproved++
           await args.refresh()
           pass = await args.prove()
           break
         case 'unknown-root':
           rootDeadline ??= now() + ROOT_WAIT_MS
-          if (now() >= rootDeadline) throw error
-          args.onWait?.('registrations')
-          // Never past the window: the last wait is cut to what is left, and nothing is sent after it.
-          await sleep(Math.min(ROOT_RETRY_MS, rootDeadline - now()))
-          if (now() >= rootDeadline) throw error
+          await pause(error, ROOT_RETRY_MS, 'registrations')
           break
         case 'rate-limited':
           rateDeadline ??= now() + RATE_WAIT_MS
-          if (now() >= rateDeadline) throw error
-          args.onWait?.('rate-limit')
-          await sleep(Math.min(ratePause, rateDeadline - now()))
+          await pause(error, ratePause, 'rate-limit')
           ratePause = Math.min(ratePause * 2, RATE_MAX_MS)
-          if (now() >= rateDeadline) throw error
           break
         default:
           throw error
