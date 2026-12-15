@@ -5,10 +5,10 @@ arguments the Dart host sends (`AztecPollConfig`, `app/lib/src/aztec/aztec_confi
 
 | Network | Fee payer | Host configuration |
 | --- | --- | --- |
-| Testnet | Aztec's SponsoredFPC, which pays for everything | none: the host passes no `feeFpc` |
+| Testnet | Aztec's SponsoredFPC, which pays for everything; or, with `TESTNET_FEE_FPC` set, a `CrispFpc` with server tickets exactly as on mainnet | `--dart-define=TESTNET_FEE_FPC=0x…` (**optional**, 32-byte Aztec address; a malformed value throws at launch). Unset: the host passes no `feeFpc` |
 | Mainnet | `CrispFpc`, our own fee payer (crisp repo, `extensions/aztec/contracts/crisp_fpc`) | `--dart-define=MAINNET_FEE_FPC=0x…` (**required**: a mainnet build without it throws at launch, naming it); `init` gets `feeFpc` and `feeTicketUrl` |
 
-There is no SponsoredFPC fallback on mainnet (the network has none), and a testnet build never passes an FPC. `feeTicketUrl` is not a
+There is no SponsoredFPC fallback on mainnet (the network has none), and a testnet build passes one only when `TESTNET_FEE_FPC` is set (the server then needs its `FEE_*` variables). `feeTicketUrl` is not a
 define: it is derived from the server URL (`{serverUrl}/voting/remote-input/fee-ticket`, `AztecPollConfig.feeTicketUrl`).
 
 ## Tickets come from the CRISP server

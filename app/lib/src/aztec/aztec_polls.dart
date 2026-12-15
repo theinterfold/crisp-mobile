@@ -147,7 +147,7 @@ class AztecPolls {
       'nodeUrl': config.aztecNodeUrl,
       'aztecContract': deployment.aztecContract,
       'interfold': deployment.interfold,
-      // Mainnet only: our own fee payer, with tickets from the CRISP server. The testnet passes none and Aztec's SponsoredFPC pays.
+      // Our own fee payer, with tickets from the CRISP server: always on mainnet, on the testnet only when `TESTNET_FEE_FPC` is set (else Aztec's SponsoredFPC pays).
       if (config.feeFpc != null) 'feeFpc': config.feeFpc,
       if (config.feeFpc != null) 'feeTicketUrl': config.feeTicketUrl,
     });
