@@ -1024,6 +1024,10 @@ class CastSession extends ChangeNotifier {
   int? _sentParent;
   String? _sentHash;
 
+  /// The slot the sent ballot wrote (`action.slot`): a mask resumed from a saved record is for the slot the record names, which `_run` has
+  /// not drawn again.
+  String? _sentSlot;
+
   /// How many times this session made the ballot again because another input landed on the slot first.
   int _lostRaces = 0;
   bool _disposed = false;
@@ -1513,6 +1517,7 @@ class CastSession extends ChangeNotifier {
     final encryptedVoteHash = action.attestation?['encryptedVoteHash'] as String?;
     txHash = hash;
     _sentParent = action.parentIndexPlusOne;
+    _sentSlot = slot;
     _sentHash = encryptedVoteHash?.toLowerCase();
     // From here the slot's head is this ciphertext, whatever happens next.
     await polls.memory.update(poll.e3Id, (m) {
@@ -1545,7 +1550,7 @@ class CastSession extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>?> _slotHead() async {
-    final slot = maskedSlot ?? (await _polls.secrets.slotKey(poll.e3Id))?.address;
+    final slot = _sentSlot ?? maskedSlot ?? (await _polls.secrets.slotKey(poll.e3Id))?.address;
     if (slot == null) return null;
     final answer = await _polls.engine.call('slotHead', {'e3Id': poll.e3Id.toString(), 'slot': slot, if (_sentHash != null) 'encryptedVoteHash': _sentHash});
     return answer;
@@ -1604,7 +1609,7 @@ class CastSession extends ChangeNotifier {
     hasSavedProgress = false;
     actionId = null;
     _hold.step(CastStep.check.index, detail);
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   /// Follows the ballot until a receipt settles it (see [AztecPolls.confirmBallot]). One that failed is already out of the phone's memory

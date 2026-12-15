@@ -80,7 +80,11 @@ describe('stageWithRefusals', () => {
 
     const never = harness(Array.from({ length: 1000 }, () => UNKNOWN))
     await expect(never.run()).rejects.toBe(UNKNOWN)
-    expect(never.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(ROOT_WAIT_MS)
+    const slept = never.sleeps.reduce((a, b) => a + b, 0)
+    expect(slept).toBeGreaterThanOrEqual(ROOT_WAIT_MS)
+    // Never past the window, and nothing is sent after it.
+    expect(slept).toBeLessThanOrEqual(ROOT_WAIT_MS)
+    expect(never.sent).toHaveLength(ROOT_WAIT_MS / ROOT_RETRY_MS)
     expect(never.proved).toEqual([1])
   })
 
@@ -93,7 +97,11 @@ describe('stageWithRefusals', () => {
 
     const never = harness(Array.from({ length: 1000 }, () => BUSY))
     await expect(never.run()).rejects.toBe(BUSY)
-    expect(never.sleeps.reduce((a, b) => a + b, 0)).toBeGreaterThanOrEqual(RATE_WAIT_MS - RATE_MAX_MS)
+    const slept = never.sleeps.reduce((a, b) => a + b, 0)
+    expect(slept).toBe(RATE_WAIT_MS)
+    // 0, 5, 15, 35, 75, 135, 195, 255 s: the wait after the last is cut to the window's end and no pass is sent after it.
+    expect(never.sent).toHaveLength(8)
+    expect(never.sleeps.at(-1)).toBe(45_000)
   })
 
   it('leaves a spent tag and every other refusal to the host', async () => {

@@ -72,14 +72,17 @@ export async function stageWithRefusals<Pass, Attestation>(args: StageWithRefusa
           rootDeadline ??= now() + ROOT_WAIT_MS
           if (now() >= rootDeadline) throw error
           args.onWait?.('registrations')
-          await sleep(ROOT_RETRY_MS)
+          // Never past the window: the last wait is cut to what is left, and nothing is sent after it.
+          await sleep(Math.min(ROOT_RETRY_MS, rootDeadline - now()))
+          if (now() >= rootDeadline) throw error
           break
         case 'rate-limited':
           rateDeadline ??= now() + RATE_WAIT_MS
           if (now() >= rateDeadline) throw error
           args.onWait?.('rate-limit')
-          await sleep(ratePause)
+          await sleep(Math.min(ratePause, rateDeadline - now()))
           ratePause = Math.min(ratePause * 2, RATE_MAX_MS)
+          if (now() >= rateDeadline) throw error
           break
         default:
           throw error
