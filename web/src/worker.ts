@@ -624,12 +624,13 @@ async function stage(args: Json): Promise<Json> {
   const attestation: InputAttestation = await timed('stage_input', timings, () =>
     stageWithRefusals({
       prove,
-      stage: (stagingPass) => {
+      stage: (stagingPass, windowOpen) => {
         mark('stage: send the ciphertext to the CRISP server')
         progress('staging', 'Staging the encrypted ballot with the CRISP server')
         return retryOnNoAnswer(
           () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
           (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
+          windowOpen,
         )
       },
       refresh: async () => {

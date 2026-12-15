@@ -40,7 +40,8 @@ export function classifyRefusal(error: unknown): Refusal {
 
 export type StageWithRefusals<Pass, Attestation> = {
   prove: () => Promise<Pass>
-  stage: (pass: Pass) => Promise<Attestation>
+  /** `windowOpen` says whether a window of the retry policy still allows a send: a request's own retry must ask it before it resends. */
+  stage: (pass: Pass, windowOpen: () => boolean) => Promise<Attestation>
   /** Replaces what `prove` proves against with the newest census, after the server named the pass's root superseded. */
   refresh: () => Promise<void>
   /** Called before each wait, with what is being waited for. */
@@ -67,7 +68,7 @@ export async function stageWithRefusals<Pass, Attestation>(args: StageWithRefusa
   }
   for (;;) {
     try {
-      return await args.stage(pass)
+      return await args.stage(pass, () => now() < limit())
     } catch (error) {
       switch (classifyRefusal(error)) {
         case 'stale-root':
@@ -75,6 +76,8 @@ export async function stageWithRefusals<Pass, Attestation>(args: StageWithRefusa
           reproved++
           await args.refresh()
           pass = await args.prove()
+          // The refresh and the proof take time: a window that closed meanwhile closes the send too.
+          if (now() >= limit()) throw error
           break
         case 'unknown-root':
           rootDeadline ??= now() + ROOT_WAIT_MS

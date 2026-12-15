@@ -8,20 +8,23 @@ const UNKNOWN = refusal(400, 'The staging pass names a census root this round ha
 const STALE = refusal(400, 'The staging pass names a census root this round has superseded; prove against the newest census')
 const BUSY = refusal(429, 'This round is receiving too many staging passes, try again shortly')
 
-function harness(outcomes: (Error | 'ok')[]) {
+function harness(outcomes: (Error | 'ok')[], proveMs: number[] = []) {
   const proved: number[] = []
   const sent: string[] = []
   const sleeps: number[] = []
   const waits: string[] = []
+  const windowChecks: boolean[] = []
   let census = 1
   let clock = 0
   const run = () =>
     stageWithRefusals({
       prove: async () => {
+        clock += proveMs[proved.length] ?? 0
         proved.push(census)
         return `pass-${census}`
       },
-      stage: async (pass) => {
+      stage: async (pass, windowOpen) => {
+        windowChecks.push(windowOpen())
         sent.push(pass)
         const next = outcomes.shift()
         if (next === undefined || next === 'ok') return 'attested'
@@ -35,7 +38,7 @@ function harness(outcomes: (Error | 'ok')[]) {
       },
       now: () => clock,
     })
-  return { run, proved, sent, sleeps, waits }
+  return { run, proved, sent, sleeps, waits, windowChecks }
 }
 
 describe('classifyRefusal', () => {
@@ -109,6 +112,21 @@ describe('stageWithRefusals', () => {
     const h = harness([UNKNOWN, ...Array.from({ length: 1000 }, () => BUSY)])
     await expect(h.run()).rejects.toBeInstanceOf(Error)
     expect(h.sleeps.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(ROOT_WAIT_MS)
+  })
+
+  it('does not send after a window that closed while the pass was being proved again', async () => {
+    // The root is unknown at 0 s (window until 180 s), then superseded at 5 s; reading the census and proving again takes 200 s.
+    const h = harness([UNKNOWN, STALE, 'ok'], [0, 200_000])
+    await expect(h.run()).rejects.toBe(STALE)
+    expect(h.sent).toEqual(['pass-1', 'pass-1'])
+    expect(h.proved).toEqual([1, 2])
+  })
+
+  it('tells the request whether its own retry may still be sent', async () => {
+    const h = harness([UNKNOWN, 'ok'])
+    await h.run()
+    expect(h.windowChecks).toEqual([true, true])
+
   })
 
   it('leaves a spent tag and every other refusal to the host', async () => {

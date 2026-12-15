@@ -1633,7 +1633,10 @@ class CastSession extends ChangeNotifier {
     if (result.outcome == VoteOutcome.failed && !_disposed) {
       // Another input landed on the slot between reading its head and the transaction: the contract refuses an input whose parent is not the
       // head. The ballot is made again against the new head (its failed record is already out of the phone's memory), a few times.
-      if (isLostRace(result.reason, headMoved: await _headMoved())) {
+      final lost = isLostRace(result.reason, headMoved: await _headMoved());
+      // The voter may have left the page while the head was read: no new ballot is started for a session nobody follows. The failed
+      // ballot's receipt is recorded either way (`confirmBallot`).
+      if (lost && !_disposed) {
         if (_lostRaces + 1 < lostRaceAttempts) {
           _lostRaces++;
           _polls.engine.trace('cast tx $hash lost the race for its slot (${result.reason}); making the ballot again (attempt ${_lostRaces + 1})');
