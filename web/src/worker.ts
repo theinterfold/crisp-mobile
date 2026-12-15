@@ -12,9 +12,9 @@ import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type H
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
 import { perfMark, perfSince, recordRetry, recordRpc, recordSync, startLagSampler } from './perf'
-import { deadlineFetch, retryOnNoAnswer } from './deadline-fetch'
+import { deadlineFetch } from './deadline-fetch'
 import { refusedByNode, trackingFetch } from './node-answer'
-import { stageWithRefusals } from './staging-retry'
+import { stageRequest, stageWithRefusals } from './staging-retry'
 import { describeThrown, mark, recentSteps } from './trace'
 
 // The command arguments come from the Dart host over JSON; the host builds them, so the worker reads them untyped.
@@ -627,7 +627,7 @@ async function stage(args: Json): Promise<Json> {
       stage: (stagingPass, windowOpen) => {
         mark('stage: send the ciphertext to the CRISP server')
         progress('staging', 'Staging the encrypted ballot with the CRISP server')
-        return retryOnNoAnswer(
+        return stageRequest(
           () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
           (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
           windowOpen,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { describe, expect, it } from 'vitest'
-import { NoAnswerError, retryOnNoAnswer } from './deadline-fetch'
-import { RATE_MAX_MS, RATE_START_MS, RATE_WAIT_MS, ROOT_RETRY_MS, ROOT_WAIT_MS, STALE_RETRIES, classifyRefusal, stageWithRefusals } from './staging-retry'
+import { NoAnswerError } from './deadline-fetch'
+import { RATE_MAX_MS, RATE_START_MS, RATE_WAIT_MS, ROOT_RETRY_MS, ROOT_WAIT_MS, STALE_RETRIES, classifyRefusal, stageRequest, stageWithRefusals } from './staging-retry'
 
 const refusal = (status: number | string, body: string) => new Error(`CRISP server input staging failed (${status}): ${body}`)
 const USED = refusal(400, 'The staging pass was already used')
@@ -127,7 +127,6 @@ describe('stageWithRefusals', () => {
     const h = harness([UNKNOWN, 'ok'])
     await h.run()
     expect(h.windowChecks).toEqual([true, true])
-
   })
 
   it('leaves a spent tag and every other refusal to the host', async () => {
@@ -137,19 +136,39 @@ describe('stageWithRefusals', () => {
   })
 })
 
-describe('the worker wiring: the request\'s own no-answer retry obeys the shared window', () => {
-  // `stage` in worker.ts is `retryOnNoAnswer(send, onRetry, windowOpen)` inside `stageWithRefusals`.
-  const wired = (clock: { t: number }, sends: number[], answers: ('no-answer' | 'ok')[]) =>
-    stageWithRefusals({
+describe('stageRequest: the request\'s own no-answer retry obeys the shared window', () => {
+  it('retries a missing answer once while the window is open', async () => {
+    const clock = { t: 0 }
+    const sends: number[] = []
+    const answer = await stageRequest(
+      async () => {
+        sends.push(clock.t)
+        clock.t += 60_000
+        if (sends.length === 1) throw new NoAnswerError('stalled')
+        return 'attested'
+      },
+      undefined,
+      () => true,
+    )
+    expect([answer, sends]).toEqual(['attested', [0, 60_000]])
+  })
+
+  it('does not resend a request that started inside the window and timed out past it', async () => {
+    // The root stays unknown until 175 s (the window ends at 180 s): that send gets no answer for 60 s, and the clock is at 235 s when it
+    // gives up. Wired, the missing answer is reported; unwired (`windowOpen` ignored) another send would start at 235 s.
+    const clock = { t: 0 }
+    const sends: number[] = []
+    const stalled: number[] = []
+    const run = stageWithRefusals({
       prove: async () => 'pass',
-      stage: (pass, windowOpen) =>
-        retryOnNoAnswer(
+      stage: (_pass, windowOpen) =>
+        stageRequest(
           async () => {
             sends.push(clock.t)
-            // A request that gets no answer only ends after its 60 s deadline.
+            if (clock.t < 175_000) throw UNKNOWN
+            stalled.push(clock.t)
             clock.t += 60_000
-            if (answers.shift() === 'no-answer') throw new NoAnswerError('stalled')
-            return pass
+            throw new NoAnswerError('stalled')
           },
           undefined,
           windowOpen,
@@ -158,63 +177,9 @@ describe('the worker wiring: the request\'s own no-answer retry obeys the shared
       sleep: async (ms) => void (clock.t += ms),
       now: () => clock.t,
     })
-
-  it('does not send again after a request that started inside the window timed out past it', async () => {
-    // The root is unknown at 0 s (window until 180 s); resends every 5 s. A send starting at 175 s... is simulated by a clock that is
-    // already at 175 s when the window opens: the request started inside the window and times out at 235 s, past the 180 s end.
-    const clock = { t: 0 }
-    const sends: number[] = []
-    const pre = stageWithRefusals({
-      prove: async () => 'pass',
-      stage: async (_pass, windowOpen) => {
-        if (sends.length === 0) {
-          sends.push(clock.t)
-          throw UNKNOWN
-        }
-        return retryOnNoAnswer(
-          async () => {
-            sends.push(clock.t)
-            clock.t += 60_000
-            throw new NoAnswerError('stalled')
-          },
-          undefined,
-          windowOpen,
-        )
-      },
-      refresh: async () => {},
-      sleep: async (ms) => void (clock.t += ms),
-      now: () => clock.t,
-    })
-    await expect(pre).rejects.toBeInstanceOf(NoAnswerError)
-    // One send at 0 s (refused), one at 5 s that timed out at 65 s, still inside 180 s: the retry is allowed once more, then the window...
+    await expect(run).rejects.toBeInstanceOf(NoAnswerError)
+    expect(stalled).toEqual([175_000])
+    expect(sends.slice(-3)).toEqual([165_000, 170_000, 175_000])
     expect(sends.every((t) => t < ROOT_WAIT_MS)).toBe(true)
-  })
-
-  it('retries a missing answer while the window is open, and reports it once the window is over', async () => {
-    const clock = { t: 0 }
-    const sends: number[] = []
-    await expect(wired(clock, sends, ['no-answer', 'ok'])).resolves.toBe('pass')
-    expect(sends).toEqual([0, 60_000])
-
-    // With a window that closes at 180 s (root unknown at 0 s), a request that times out at 235 s is not sent a second time.
-    const late = { t: 0 }
-    const lateSends: number[] = []
-    let first = true
-    const run = stageWithRefusals({
-      prove: async () => 'pass',
-      stage: async (_pass, windowOpen) => {
-        if (first) {
-          first = false
-          lateSends.push(late.t)
-          throw UNKNOWN
-        }
-        return retryOnNoAnswer(async () => { lateSends.push(late.t); late.t += 60_000; throw new NoAnswerError('stalled') }, undefined, windowOpen)
-      },
-      refresh: async () => {},
-      sleep: async (ms) => void (late.t += ms),
-      now: () => late.t,
-    })
-    await expect(run).rejects.toBeInstanceOf(Error)
-    expect(lateSends.every((t) => t < ROOT_WAIT_MS)).toBe(true)
   })
 })

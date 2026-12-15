@@ -12,6 +12,8 @@
 //
 // Everything else ends the call with the refusal.
 
+import { retryOnNoAnswer } from './deadline-fetch'
+
 export const TAG_USED = 'The staging pass was already used'
 export const UNKNOWN_ROOT = 'The staging pass names a census root this round has not had'
 export const STALE_ROOT = 'The staging pass names a census root this round has superseded'
@@ -94,3 +96,11 @@ export async function stageWithRefusals<Pass, Attestation>(args: StageWithRefusa
     }
   }
 }
+
+/**
+ * One staging request as the worker sends it: a request that got no complete answer is sent once more, but only while `windowOpen` (the
+ * retry policy's earliest open window, handed to `stage` by `stageWithRefusals`) says a send is still allowed. A request that started inside
+ * a window and timed out past it is reported, not resent.
+ */
+export const stageRequest = <T>(send: () => Promise<T>, onRetry: ((error: Error) => void) | undefined, windowOpen: () => boolean): Promise<T> =>
+  retryOnNoAnswer(send, onRetry, windowOpen)
