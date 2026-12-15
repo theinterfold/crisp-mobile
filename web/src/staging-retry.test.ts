@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { describe, expect, it } from 'vitest'
-import { RATE_MAX_MS, RATE_START_MS, RATE_WAIT_MS, ROOT_RETRY_MS, ROOT_WAIT_MS, STALE_RETRIES, classifyRefusal, stageWithRefusals } from './staging-retry'
+import { NoAnswerError } from './deadline-fetch'
+import { RATE_MAX_MS, RATE_START_MS, RATE_WAIT_MS, ROOT_RETRY_MS, ROOT_WAIT_MS, STALE_RETRIES, classifyRefusal, stageRequest, stageWithRefusals } from './staging-retry'
 
 const refusal = (status: number | string, body: string) => new Error(`CRISP server input staging failed (${status}): ${body}`)
 const USED = refusal(400, 'The staging pass was already used')
@@ -126,12 +127,59 @@ describe('stageWithRefusals', () => {
     const h = harness([UNKNOWN, 'ok'])
     await h.run()
     expect(h.windowChecks).toEqual([true, true])
-
   })
 
   it('leaves a spent tag and every other refusal to the host', async () => {
     await expect(harness([USED]).run()).rejects.toBe(USED)
     const invalid = refusal(400, 'The staging pass proof is invalid')
     await expect(harness([invalid]).run()).rejects.toBe(invalid)
+  })
+})
+
+describe('stageRequest: the request\'s own no-answer retry obeys the shared window', () => {
+  it('retries a missing answer once while the window is open', async () => {
+    const clock = { t: 0 }
+    const sends: number[] = []
+    const answer = await stageRequest(
+      async () => {
+        sends.push(clock.t)
+        clock.t += 60_000
+        if (sends.length === 1) throw new NoAnswerError('stalled')
+        return 'attested'
+      },
+      undefined,
+      () => true,
+    )
+    expect([answer, sends]).toEqual(['attested', [0, 60_000]])
+  })
+
+  it('does not resend a request that started inside the window and timed out past it', async () => {
+    // The root stays unknown until 175 s (the window ends at 180 s): that send gets no answer for 60 s, and the clock is at 235 s when it
+    // gives up. Wired, the missing answer is reported; unwired (`windowOpen` ignored) another send would start at 235 s.
+    const clock = { t: 0 }
+    const sends: number[] = []
+    const stalled: number[] = []
+    const run = stageWithRefusals({
+      prove: async () => 'pass',
+      stage: (_pass, windowOpen) =>
+        stageRequest(
+          async () => {
+            sends.push(clock.t)
+            if (clock.t < 175_000) throw UNKNOWN
+            stalled.push(clock.t)
+            clock.t += 60_000
+            throw new NoAnswerError('stalled')
+          },
+          undefined,
+          windowOpen,
+        ),
+      refresh: async () => {},
+      sleep: async (ms) => void (clock.t += ms),
+      now: () => clock.t,
+    })
+    await expect(run).rejects.toBeInstanceOf(NoAnswerError)
+    expect(stalled).toEqual([175_000])
+    expect(sends.slice(-3)).toEqual([165_000, 170_000, 175_000])
+    expect(sends.every((t) => t < ROOT_WAIT_MS)).toBe(true)
   })
 })
