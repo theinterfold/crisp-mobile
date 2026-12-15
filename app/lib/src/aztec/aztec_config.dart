@@ -23,14 +23,17 @@ class AztecPollConfig {
     this.explorerUrl = 'https://sepolia.etherscan.io',
     this.ipfsGateway = 'https://ivory-dark-lion-433.mypinata.cloud/ipfs/',
     // The domain the deployed `CrispAztec` contract was bound to, not the host of the site: it stays the one of the contract.
-    this.zkPassportDomain = 'poll.theinterfold.com',
+    this.zkPassportDomain = 'poll-testnet.theinterfold.com',
     this.returnLink = 'crispvote://passport',
     this.zkPassportAztecNetwork = 'aztec_testnet',
     // The BFV parameter set of Sepolia's ciphernodes (insecure, degree 64): the circuits the polls' ballots are proved with.
     this.paramSet = 4,
     this.allowMockDocuments = true,
     this.siteUrl = _testnetSite,
-  }) : feeFpc = null;
+    // Optional: a CrispFpc on the Aztec testnet. Set, the engine pays through it with the CRISP server's fee tickets (as on mainnet); null,
+    // Aztec's SponsoredFPC pays.
+    this.feeFpc,
+  });
 
   /// Production. [board], [serverUrl], [zkPassportDomain] and [feeFpc] are deployments that do not exist yet: they have no defaults (build it
   /// with [AztecPollConfig.fromDefines], which refuses empty ones).
@@ -55,12 +58,19 @@ class AztecPollConfig {
         allowMockDocuments = false,
         siteUrl = _mainnetSite;
 
-  /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`, and a mainnet build needs
+  /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`, and an optional `TESTNET_FEE_FPC` turns on the CrispFpc on the testnet, and a mainnet build needs
   /// `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
   /// `MAINNET_AZTEC_EXPLORER_URL`, `MAINNET_IPFS_GATEWAY`). Throws a [StateError] naming everything that is missing or wrong.
   factory AztecPollConfig.fromDefines(Map<String, String> defines) {
     final network = defines['NETWORK'] ?? 'testnet';
-    if (network == 'testnet') return const AztecPollConfig();
+    if (network == 'testnet') {
+      final fpc = defines['TESTNET_FEE_FPC'] ?? '';
+      if (fpc.isEmpty) return const AztecPollConfig();
+      if (!_aztecAddress.hasMatch(fpc)) {
+        throw StateError('TESTNET_FEE_FPC is not an Aztec address (0x and 64 hex digits, not zero): "$fpc".');
+      }
+      return AztecPollConfig(feeFpc: fpc.toLowerCase());
+    }
     if (network != 'mainnet') throw StateError('NETWORK must be testnet or mainnet, not "$network".');
     const required = {
       'MAINNET_BOARD': 'the CrispSignalAztec board on Ethereum mainnet (its mock-documents flag must be false)',
@@ -99,7 +109,7 @@ class AztecPollConfig {
   final String serverUrl;
   final int chainId;
 
-  /// The `CrispFpc` (32-byte Aztec address) that pays voters' fees, or null where Aztec's SponsoredFPC does (the testnet: it passes none to
+  /// The `CrispFpc` (32-byte Aztec address) that pays voters' fees, or null where Aztec's SponsoredFPC does (the testnet without `TESTNET_FEE_FPC`: it passes none to
   /// the engine). Required on mainnet, which has no SponsoredFPC; a mainnet build never falls back to one.
   final String? feeFpc;
 
@@ -179,6 +189,7 @@ const kSiteUrl = kIsMainnet ? _mainnetSite : _testnetSite;
 /// when a mainnet build lacks a required dart-define.
 final AztecPollConfig kPollConfig = AztecPollConfig.fromDefines(const {
   'NETWORK': kNetwork,
+  'TESTNET_FEE_FPC': String.fromEnvironment('TESTNET_FEE_FPC'),
   'MAINNET_BOARD': String.fromEnvironment('MAINNET_BOARD'),
   'MAINNET_SERVER_URL': String.fromEnvironment('MAINNET_SERVER_URL'),
   'MAINNET_ZKPASSPORT_DOMAIN': String.fromEnvironment('MAINNET_ZKPASSPORT_DOMAIN'),
