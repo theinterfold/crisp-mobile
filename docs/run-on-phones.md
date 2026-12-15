@@ -65,13 +65,20 @@ flutter build apk --release --target-platform android-arm64 \
   --dart-define=MAINNET_ZKPASSPORT_DOMAIN=...             `# the domain the mainnet CrispAztec was deployed with`
 ```
 
-Optional: `MAINNET_RPC_URL` (default publicnode), `MAINNET_AZTEC_NODE_URL` (default `https://aztec-mainnet.drpc.org`),
+Optional: `MAINNET_RPC_URL` (development only, see below), `MAINNET_AZTEC_NODE_URL` (default `https://aztec-mainnet.drpc.org`),
 `MAINNET_AZTEC_EXPLORER_URL` (default `https://aztecscan.xyz`), `MAINNET_IPFS_GATEWAY`. The testnet build is
 `flutter build apk --release --target-platform android-arm64` (or add `--dart-define=NETWORK=testnet`). The two builds share the
 package name, so one replaces the other when installed over it. Each network keeps its own records on the phone (poll memory, pending
 actions, slot keys, account keys: the mainnet ones in a `mainnet/` folder and under `mainnet_`-prefixed keystore names; the testnet ones
 are where they always were), so switching builds loses no key or progress and never mixes networks. The Aztec wallet store is already
 separate per chain and rollup.
+
+### Ethereum reads
+
+The app reads Ethereum (the board, the Interfold, the CRISP program) through the CRISP server's read-only endpoint
+`<server URL>/chain/rpc`, so it carries no provider key. The server answers only for the contracts in its `INDEX_CONTRACTS`: **the
+mainnet server must list the mainnet board, program, Interfold, ciphernode registry and fee token (USDS).** `MAINNET_RPC_URL` replaces
+the endpoint for local development; the testnet build has no override.
 
 ## Mac setup (one time)
 

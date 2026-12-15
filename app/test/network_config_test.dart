@@ -23,6 +23,8 @@ void main() {
     expect(config.allowMockDocuments, isTrue);
     expect(config.siteUrl, 'https://poll-testnet.theinterfold.com');
     expect(AztecPollConfig.fromDefines(const {'NETWORK': 'testnet'}).board, config.board);
+    // Ethereum is read through the CRISP server, not a provider.
+    expect(config.rpcUrl, 'https://private-crisp.theinterfold.com/aztec/chain/rpc');
   });
 
   test('mainnet takes the required deployments and fixes the rest', () {
@@ -49,6 +51,7 @@ void main() {
   test('optional mainnet endpoints can be overridden', () {
     final config = AztecPollConfig.fromDefines({...mainnetDefines, 'MAINNET_RPC_URL': 'https://rpc.example.org', 'MAINNET_AZTEC_NODE_URL': ''});
     expect(config.rpcUrl, 'https://rpc.example.org');
+    expect(AztecPollConfig.fromDefines(mainnetDefines).rpcUrl, 'https://crisp.example.org/aztec/chain/rpc');
     expect(config.aztecNodeUrl, 'https://aztec-mainnet.drpc.org');
   });
 
