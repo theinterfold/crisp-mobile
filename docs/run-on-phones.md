@@ -234,6 +234,14 @@ Witnesses and ballot preparation add about 2.7 s. iOS did not stop the app for m
 With less RAM, Barretenberg's peak goes down and the time goes up a little. Nothing was stopped
 for memory, even at 4 GB.
 
+Aztec poll ballot (Merkle census, base proofs only, what `cast` takes), secure-8192, 14 December 2026, `rust/examples/bench` on an M-series Mac
+with 30 threads and other jobs running: 12.1 s and 13.7 s for the two runs (encryption 3.7 to 5.6 s, ballot 3.4 to 4.2 s, witnesses 3 to 4 s), peak 5.5 GB
+resident (4.9 GiB footprint); with `LOW_MEMORY=1` 10.6 to 13.1 s and 5.7 GB, so the file-backed mode does not lower the peak on the Mac. The ignored test
+`prove_base_secure_merkle_vote_revote_and_mask_verify` proves a vote, a re-vote and a mask in 32 s. The iOS simulator did not give a number: the same
+binary built for `aarch64-apple-ios-sim` and started with `simctl spawn` ran 21 minutes (50 CPU minutes) without finishing one ballot, and Safari in the
+simulator did not answer `simctl openurl`, so the iPhone 17 Pro figures above (secure-8192 Merkle base 23 s, 3.8 GiB) remain the phone measurement.
+Release builds carry no `increased-memory-limit` entitlement (dropped for sideloading), so a 4 GiB ballot on a phone with less headroom may be stopped by iOS.
+
 Mac (M-series, 30 threads, other jobs running): insecure-64 Merkle base 1.1 s, peak 1.05 GB;
 secure-8192 on-chain full 12 to 24 s, peak 5.4 GB.
 

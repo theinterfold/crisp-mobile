@@ -494,6 +494,76 @@ fn prove_full_secure_onchain_verifies() {
     assert!(verify_fold_proof(Census::Onchain, full.fold_proof, full.fold_public_inputs).unwrap());
 }
 
+/// A secure-8192 request: the committee key and the preset follow the poll's parameter set.
+fn secure_request(census: Census, keys: &BfvKeyPair) -> BallotRequest {
+    let mut req = request(census);
+    req.preset = Preset::Secure8192;
+    req.public_key = keys.public_key.clone();
+
+    req
+}
+
+/// The Aztec poll path of a mainnet poll (parameter set 3): a vote, a re-vote and a mask over the occupied slot, each as the two base proofs
+/// `cast` takes, against the Merkle census. Heavy (several GiB, about 30 s a ballot): `cargo test --release -- --ignored`.
+#[test]
+#[ignore]
+fn prove_base_secure_merkle_vote_revote_and_mask_verify() {
+    init();
+    let keys = generate_bfv_keys(Preset::Secure8192).unwrap();
+    let (first, inputs) = signed(secure_request(Census::Merkle, &keys), None);
+    let proofs = prove_base(Preset::Secure8192, Census::Merkle, inputs).unwrap();
+    assert_base_verifies(Preset::Secure8192, Census::Merkle, &proofs);
+    assert_eq!(proofs.timings.prove_fold_ms, 0);
+    assert_eq!(proofs.encryption.proof_fields.len(), 410);
+    assert_eq!(proofs.ballot.proof_fields.len(), 410);
+    assert_eq!(proofs.encryption.public_inputs.len(), 3);
+    assert_eq!(proofs.ballot.public_inputs.len(), 10);
+    // The links `cast` checks in place of the fold: the ciphertext and `k1` commitments are shared by both proofs.
+    assert_eq!(proofs.encryption.public_inputs[1], proofs.ballot.public_inputs[8]);
+    assert_eq!(proofs.encryption.public_inputs[2], proofs.ballot.public_inputs[9]);
+    // The keys `crisp_aztec` is deployed with for this preset (the constants below).
+    assert_eq!(proofs.encryption.vk_hash, SECURE_ENCRYPTION_VK_HASH);
+    assert_eq!(proofs.ballot.vk_hash, SECURE_CRISP_VK_HASH);
+
+    let mut revote = secure_request(Census::Merkle, &keys);
+    revote.vote = vec![0, 20];
+    revote.previous_ciphertext = Some(first.encrypted_vote.clone());
+    revote.previous_index = Some(3);
+    let (prepared, inputs) = signed(revote, None);
+    assert_eq!(prepared.parent_index_plus_one, 4);
+    let proofs = prove_base(Preset::Secure8192, Census::Merkle, inputs).unwrap();
+    assert_base_verifies(Preset::Secure8192, Census::Merkle, &proofs);
+
+    let mut mask = secure_request(Census::Merkle, &keys);
+    mask.is_mask_vote = true;
+    mask.vote = vec![];
+    mask.previous_ciphertext = Some(first.encrypted_vote.clone());
+    mask.previous_index = Some(0);
+    let (prepared, inputs) = signed(mask, Some(mask_signature()));
+    assert_eq!(prepared.parent_index_plus_one, 1);
+    assert_ne!(prepared.encrypted_vote, first.encrypted_vote);
+    let proofs = prove_base(Preset::Secure8192, Census::Merkle, inputs).unwrap();
+    assert_base_verifies(Preset::Secure8192, Census::Merkle, &proofs);
+}
+
+/// What a `crisp_aztec` deployment of each preset pins: the Poseidon2 hashes of the two base circuits' `noir-recursive-no-zk` keys
+/// (`encryptionVkHash`, `crispVkHash`; `pnpm base-vk-hashes <preset>` of `@crisp-e3/aztec`). Both stacks measured them: bb.js in Chrome and
+/// WebKit, and Barretenberg natively.
+const INSECURE_ENCRYPTION_VK_HASH: &str = "0x0e3125146d5c11b54cd466942d48661d73cf3e4b987ab5c5c6cd8d736747805b";
+const INSECURE_CRISP_VK_HASH: &str = "0x1bfc0bf296db462aa99f853566cadea70e63856f800d156616d1c52539a92a51";
+const SECURE_ENCRYPTION_VK_HASH: &str = "0x2d3310e93b6dbb75dce12dea382f47cac8b552cd26fe060390495c173bfeb28a";
+const SECURE_CRISP_VK_HASH: &str = "0x057ee1af2d57713a105f42ae78b645861ee996ff505fbfea8671407b4dce11d7";
+
+#[test]
+fn embedded_base_vk_hashes_are_the_ones_a_deployment_pins() {
+    let hash = |key| serde_json::from_str::<crate::prover::VkFile>(circuits::embedded_vk(key)).unwrap().hash;
+
+    assert_eq!(hash(CircuitKey::encryption(Preset::Insecure64)), INSECURE_ENCRYPTION_VK_HASH);
+    assert_eq!(hash(CircuitKey::ballot(Preset::Insecure64, Census::Merkle)), INSECURE_CRISP_VK_HASH);
+    assert_eq!(hash(CircuitKey::encryption(Preset::Secure8192)), SECURE_ENCRYPTION_VK_HASH);
+    assert_eq!(hash(CircuitKey::ballot(Preset::Secure8192, Census::Merkle)), SECURE_CRISP_VK_HASH);
+}
+
 /// Values the web SDK and viem produced (`scripts/ethereum-fixtures.mjs`).
 fn sdk_pins() -> Value {
     serde_json::from_str(include_str!("../testdata/ethereum.json")).unwrap()
@@ -581,6 +651,16 @@ fn insecure_preset_equals_the_parameters_sepolia_registers() {
     assert_eq!(params.degree, 64);
     assert_eq!(params.plaintext_modulus, 17_000_000);
     assert_eq!(params.moduli, vec![134_217_089, 134_215_681, 134_215_553]);
+}
+
+#[test]
+fn secure_preset_equals_the_parameters_mainnet_registers() {
+    // `Interfold.paramSetRegistry(3)` on the Ethereum mainnet Interfold (0x28cF63B459e6218C69EA97ea7D90541cf648c715), also registered on Sepolia.
+    let params = preset_params(Preset::Secure8192).unwrap();
+
+    assert_eq!(params.degree, 8192);
+    assert_eq!(params.plaintext_modulus, 17_000_000);
+    assert_eq!(params.moduli, vec![576_460_752_317_792_257, 576_460_752_317_399_041, 576_460_752_316_776_449]);
 }
 
 /// `[["Blake2s", {"data": h'010203'}]]`: the cheapest `bbapi` command, which carries no state. The answer holds the BLAKE2s hash.

@@ -13,6 +13,7 @@ import 'aztec_config.dart';
 import 'aztec_store.dart';
 import 'background_work.dart';
 import 'engine.dart';
+import 'param_sets.dart';
 import 'passport_link.dart';
 import 'pending_action.dart';
 import 'poll_models.dart';
@@ -54,13 +55,6 @@ class StartStep {
 
   String get text => note == null ? label : '$label ($note)';
 }
-
-/// The circuits of a BFV parameter set (Interfold's `paramSet`): 4 is insecure-64 (testnet), 3 is secure-8192 (mainnet).
-Preset _presetOf(int paramSet) => switch (paramSet) {
-      4 => Preset.insecure64,
-      3 => Preset.secure8192,
-      _ => throw PollBlocked('The poll uses BFV parameter set $paramSet, which this app has no circuits for.'),
-    };
 
 /// The poll flow: polls from Ethereum, rounds from Aztec's public logs, registration with ZKPassport and ballots on Aztec.
 /// Everything that touches Aztec runs in the [AztecEngine]; the ballot's proofs are made by `crisp_core`.
@@ -1262,7 +1256,8 @@ class CastSession extends ChangeNotifier {
     // supplier read the ballot.
     final publicKey = await _timed('committee key from the server', () => polls.server.committeeKey(e3Id));
     if (publicKey == null) throw PollBlocked('The server has no committee key for this round yet.');
-    final preset = _presetOf(poll.paramSet);
+    final preset = BfvParamSets.presetOf(poll.paramSet);
+    if (preset == null) throw PollBlocked(BfvParamSets.refusal(poll.paramSet)!);
     final commitment = await _timed('committee key commitment', () => committeeKeyCommitment(preset: preset, publicKey: publicKey));
     if (BigInt.parse(commitment) != BigInt.parse(poll.committeeKeyCommitment)) {
       throw PollBlocked("The committee key the server returned does not match the poll's on-chain commitment. Not voting.");
@@ -1342,6 +1337,12 @@ class CastSession extends ChangeNotifier {
       if (proof.vkFields.length != 115 || proof.proofFields.length != 410) {
         throw StateError('A ballot proof has ${proof.vkFields.length} key fields and ${proof.proofFields.length} proof fields, expected 115 and 410.');
       }
+    }
+    // One pair of verification keys per deployment, fixed by the BFV preset it was deployed for: `cast` rejects any other. Found here, with the
+    // proofs just made, it costs no staging pass and no transaction.
+    final deployed = await _timed('deployed verification keys', () => polls.engine.call('baseVkHashes'));
+    if (_field(deployed['encryption'] as String) != _field(proven.encryption.vkHash) || _field(deployed['crisp'] as String) != _field(proven.ballot.vkHash)) {
+      throw PollBlocked("The circuits for this poll's parameter set are not the ones its Aztec contract was deployed for, so the contract would reject the ballot. Nothing was staged or sent.");
     }
     if (pi[4] != censusRoot) throw StateError('The proof was made against a different census root than the one rebuilt from the logs.');
     if (pi[7] != _field(prepared.ctCommitment)) throw StateError('The proof commits to a different ciphertext than the one prepared.');
