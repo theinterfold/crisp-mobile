@@ -143,7 +143,7 @@ const cachedInstances = <T extends object>(node: T): T => {
  * can send the proven one again if the node did not get it (`resumeTx`).
  */
 let txCheckpoint = false
-const acks = new Map<number, { resolve: () => void; reject: (error: Error) => void }>()
+const acks = new Map<number, { resolve: () => void; reject: (error: Error) => void; what: string }>()
 let nextCheckpoint = 1
 let checkpointsDone = 0
 // A phone the system froze for a while answers late; the saving is in the same process as this worker, so the wait is long.
@@ -160,7 +160,7 @@ async function checkpointTx(tx: any): Promise<void> {
   const id = nextCheckpoint++
   const hash = tx.getTxHash().toString()
   const acked = new Promise<void>((resolve, reject) => {
-    acks.set(id, { resolve, reject })
+    acks.set(id, { resolve, reject, what: 'proven transaction' })
     setTimeout(() => {
       if (acks.delete(id)) reject(new Error('The app did not confirm that it saved the proven transaction, so it was not sent'))
     }, ACK_TIMEOUT_MS)
@@ -220,7 +220,7 @@ async function checkpointTicket(ticket: unknown, account: AccountKeys): Promise<
   if (!txCheckpoint) return
   const id = nextCheckpoint++
   const acked = new Promise<void>((resolve, reject) => {
-    acks.set(id, { resolve, reject })
+    acks.set(id, { resolve, reject, what: 'fee ticket' })
     setTimeout(() => {
       if (acks.delete(id)) reject(new Error('The app did not confirm that it saved the fee ticket, so the transaction was not built'))
     }, ACK_TIMEOUT_MS)
@@ -237,11 +237,17 @@ async function ack(args: Json): Promise<Json> {
   return { ok: true }
 }
 
-/** The host did not save what a `txProven` message carried (it belongs to no action the host holds): the transaction is not sent. */
+/** The host did not save what a `txProven` or `ticketIssued` message carried (it belongs to no action the host holds): nothing is sent or built. */
 async function nack(args: Json): Promise<Json> {
   const waiting = acks.get(args.id)
   acks.delete(args.id)
-  waiting?.reject(new Error('The app did not save the proven transaction (it belongs to no action it holds), so it was not sent'))
+  waiting?.reject(
+    new Error(
+      waiting.what === 'fee ticket'
+        ? 'The app did not save the fee ticket (it belongs to no action it holds), so the transaction was not built'
+        : 'The app did not save the proven transaction (it belongs to no action it holds), so it was not sent',
+    ),
+  )
   return { ok: true }
 }
 
@@ -713,17 +719,22 @@ async function stage(args: Json): Promise<Json> {
   // The server's other refusals are answered here (`stageWithRefusals`): a superseded census root re-proves the pass with the same counter,
   // a rate limit waits and sends the same pass again.
   const stagingFetch = deadlineFetch(STAGING_DEADLINE_MS)
+  /** The tag of the pass the server accepted: the credential of this ballot's fee ticket. */
+  let stagingTag: string | undefined
   const attestation: InputAttestation = await timed('stage_input', timings, () =>
     stageWithRefusals({
       prove,
-      stage: (stagingPass, windowOpen) => {
+      stage: async (stagingPass, windowOpen) => {
         mark('stage: send the ciphertext to the CRISP server')
         progress('staging', 'Staging the encrypted ballot with the CRISP server')
-        return stageRequest(
+        const attested = await stageRequest(
           () => stageInput(args.serverUrl, { ...staged, stagingPass }, stagingFetch),
           (error) => mark(`stage: the server gave no complete answer (${error.message}); asking once more with the same pass`),
           windowOpen,
         )
+        // `census_root, round_id, request_digest_hi, request_digest_lo, max_requests, tag`; set only for a pass the server accepted.
+        stagingTag = stagingPass.publicInputs[5]
+        return attested
       },
       refresh: async () => {
         mark('stage: the census root was superseded; reading the newest census')
@@ -749,7 +760,7 @@ async function stage(args: Json): Promise<Json> {
   timings['attestation_check'] = Math.round(performance.now() - checking)
   // `bbCalls` says whether the staging pass proof ran on the native prover (calls to `/__bbapi`) or somewhere else.
   // The tag of the pass the server accepted is the credential of this ballot's fee ticket (`cast`); the host keeps it with the attestation.
-  const stagingTag = stagingPass.publicInputs[5]
+  if (!stagingTag) throw new Error('The staging pass carries no tag')
   return { attestation: { ...attestation, stagingTag }, timings, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
 }
 

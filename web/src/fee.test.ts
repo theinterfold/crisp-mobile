@@ -104,6 +104,7 @@ describe('ticketLive / isTicketSpent', () => {
   it('recognizes a spent ticket from the chain\'s refusal', () => {
     expect(isTicketSpent(new Error('Invalid tx: Existing nullifier'))).toBe(true)
     expect(isTicketSpent(new Error('timeout'))).toBe(false)
+    expect(isTicketSpent(new Error('the staging pass was already used'))).toBe(false)
   })
 })
 
