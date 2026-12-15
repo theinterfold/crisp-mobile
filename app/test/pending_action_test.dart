@@ -118,7 +118,10 @@ void main() {
       // A dropped transaction does not say why: only a head that moved makes it a lost race.
       expect(isLostRace('The node dropped the transaction.', headMoved: true), isTrue);
       expect(isLostRace('The node dropped the transaction.', headMoved: false), isFalse);
-      expect(isLostRace('The transaction reverted: APP_LOGIC_REVERTED. Assertion failed: attestation expired', headMoved: true), isFalse);
+      // A revert the engine reports without a reason: a lost race only when the head moved.
+      expect(isLostRace('The transaction reverted: APP_LOGIC_REVERTED.', headMoved: true), isTrue);
+      expect(isLostRace('The transaction reverted: APP_LOGIC_REVERTED.', headMoved: false), isFalse);
+      expect(isLostRace('Simulation failed: attestation expired', headMoved: true), isFalse);
       expect(isLostRace(null, headMoved: true), isFalse);
       expect(lostRaceAttempts, 3);
     });

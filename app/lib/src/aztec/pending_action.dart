@@ -82,12 +82,13 @@ const lostRaceGiveUp =
     'Other inputs kept landing on this slot first, so the ballot was never the slot\'s latest and was not counted. Nothing of yours changed on-chain; try again in a few minutes.';
 
 /// Whether a transaction that failed lost the race for its slot: `CrispAztec` refuses an input whose parent is not the slot's current head
-/// ("parent is not the slot head") instead of committing one the tally would drop. A dropped transaction does not say why, so it counts only
+/// ("parent is not the slot head") instead of committing one the tally would drop. A transaction the node dropped, or that was mined and
+/// reverted (`confirm` in the engine reports "The transaction reverted: …", often without the reason), does not say why, so it counts only
 /// when the head has moved since the ballot was made ([headMoved]).
 bool isLostRace(String? reason, {required bool headMoved}) {
   final text = (reason ?? '').toLowerCase();
   if (text.contains('parent is not the slot head')) return true;
-  return headMoved && text.contains('dropped');
+  return headMoved && (text.contains('dropped') || text.contains('reverted'));
 }
 
 /// The counter after [spent]: never one this phone already counted as used.
