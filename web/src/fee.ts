@@ -27,6 +27,7 @@ import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client'
 import { ExecutionPayload } from '@aztec-labs/stdlib/tx'
 import type { EmbeddedWallet } from '@aztec-labs/wallets/embedded'
 import type { AztecSession } from '@crisp-e3/aztec'
+import { deadlineFetch } from './deadline-fetch'
 import crispFpcArtifact from './crisp-fpc.json'
 
 export type FeeConfig = {
@@ -56,7 +57,7 @@ export class FeeRefusedError extends Error {
         : status === 403
           ? `The fee service refused to sponsor this transaction: ${detail || 'the credential was not accepted'}.`
           : status === 503
-            ? 'Fee sponsorship is not configured on this network\'s CRISP server.'
+            ? `Fee sponsorship is unavailable right now: ${detail || 'the CRISP server has no fee configuration'}.`
             : `The fee service failed (${status}). ${detail}`.trim(),
     )
     this.name = 'FeeRefusedError'
@@ -66,8 +67,7 @@ export class FeeRefusedError extends Error {
 /** `POST /voting/remote-input/fee-ticket` of the CRISP server: the account's one ticket for `request`. */
 export async function requestFeeTicket(ticketUrl: string, account: AztecAddress, request: TicketRequest): Promise<Ticket> {
   const body = { ...request, e3Id: request.e3Id.toString(), account: account.toString() }
-  const response = await fetch(ticketUrl, {
-    signal: AbortSignal.timeout(20_000),
+  const response = await deadlineFetch(20_000)(ticketUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -137,11 +137,12 @@ export function readPolicy(policy: PolicyResult): FpcPolicy {
 /** The network's fee arrangement for a session: how to build the payment of one transaction. */
 export type FeeSetup =
   | { kind: 'sponsored'; paymentMethod: SponsoredFeePaymentMethod }
-  | { kind: 'fpc'; fpc: AztecAddress; policy: FpcPolicy; ticketUrl: string }
+  | { kind: 'fpc'; fpc: AztecAddress; /** Reads `get_policy` now: asked for every transaction, so the apps follow the admin's changes. */ readPolicy: () => Promise<FpcPolicy>; ticketUrl: string }
 
 /**
- * Registers the fee payer with the wallet and, for a `CrispFpc`, reads its policy (a utility simulation from `reader`) so the
- * transactions declare its fee bids and refuse tickets above its gas caps, and follow it when the admin changes it.
+ * Registers the fee payer with the wallet and, for a `CrispFpc`, gives the way to read its policy (a utility simulation from `reader`).
+ * The policy is read for each transaction (`feeForTransaction`), not once: its fee bids and gas caps follow the admin's changes. It is
+ * read here once too, so a fee payer that cannot be read fails at connect.
  */
 export async function connectFee(wallet: EmbeddedWallet, node: AztecNode, reader: AztecAddress, config: FeeConfig): Promise<FeeSetup> {
   if (!config.fpc) {
@@ -157,8 +158,10 @@ export async function connectFee(wallet: EmbeddedWallet, node: AztecNode, reader
   const instance = await node.getContract(fpc)
   if (!instance) throw new Error(`No fee payer is deployed at ${config.fpc} on this network.`)
   await wallet.registerContract(instance, artifact)
-  const { result } = await Contract.at(fpc, artifact, wallet).methods.get_policy().simulate({ from: reader })
-  return { kind: 'fpc', fpc, policy: readPolicy(result as PolicyResult), ticketUrl: config.ticketUrl }
+  const contract = Contract.at(fpc, artifact, wallet)
+  const readNow = async () => readPolicy((await contract.methods.get_policy().simulate({ from: reader })).result as PolicyResult)
+  await readNow()
+  return { kind: 'fpc', fpc, readPolicy: readNow, ticketUrl: config.ticketUrl }
 }
 
 /** The session-level `fee` of a setup. With an FPC it is a guard: a transaction needs a ticket for its own request (`feeForTransaction`). */
@@ -170,17 +173,36 @@ export function sessionFee(setup: FeeSetup): AztecSession['fee'] {
   return { paymentMethod: guard as never } as never
 }
 
+/** A ticket is reused while it has at least this long to live: proving takes a minute or two and the transaction's expiry is the ticket's. */
+const TICKET_MARGIN_SECONDS = 60
+
+export const ticketLive = (ticket: Ticket, nowSeconds = Date.now() / 1000): boolean => Number(ticket.expiresAt) - nowSeconds > TICKET_MARGIN_SECONDS
+
+/**
+ * A ticket kept for a retry: the server hands a credential one ticket at a time (a second request while the first is unexpired and
+ * unspent answers 429 "still valid"), so a retry after a failed attempt must use the ticket it already has.
+ */
+export type HeldTicket = { ticket?: Ticket }
+
+/** The chain refused the transaction because its ticket was already spent (the ticket's nullifier exists). */
+export const isTicketSpent = (error: unknown): boolean => error instanceof Error && /nullifier|already (exist|spent|used)/i.test(error.message)
+
 /**
  * The `fee` of ONE transaction sent from `account`. With an FPC the ticket is asked of the CRISP server for `request` and `account`
  * only, BEFORE the transaction is built: the ticket carries the gas limits the transaction must declare (it is signed over them), and
- * the same ticket pays the simulation and the send. Teardown gas is 0; the fee bids are the policy's.
+ * the same ticket pays the simulation and the send. Teardown gas is 0; the fee bids are the policy's, read now.
+ *
+ * A `held` ticket still live is reused (a retry must not ask again); the ticket asked for is put in `held`. Clear it
+ * (`held.ticket = undefined`) when the chain says it was spent (`isTicketSpent`), and the next call asks anew.
  */
-export async function feeForTransaction(setup: FeeSetup, account: AztecAddress, request: TicketRequest): Promise<AztecSession['fee']> {
+export async function feeForTransaction(setup: FeeSetup, account: AztecAddress, request: TicketRequest, held: HeldTicket = {}): Promise<AztecSession['fee']> {
   if (setup.kind === 'sponsored') return { paymentMethod: setup.paymentMethod }
-  const ticket = await requestFeeTicket(setup.ticketUrl, account, request)
+  if (!held.ticket || !ticketLive(held.ticket)) held.ticket = await requestFeeTicket(setup.ticketUrl, account, request)
+  const ticket = held.ticket
+  const policy = await setup.readPolicy()
   const maxL2Gas = BigInt(ticket.maxL2Gas)
   const maxDaGas = BigInt(ticket.maxDaGas)
-  if (maxL2Gas > setup.policy.caps.maxL2Gas || maxDaGas > setup.policy.caps.maxDaGas) {
+  if (maxL2Gas > policy.caps.maxL2Gas || maxDaGas > policy.caps.maxDaGas) {
     throw new Error('The fee service issued a ticket above the fee payer\'s policy: it would be refused on chain.')
   }
   const paymentMethod = await ticketPaymentMethod(setup.fpc, ticket)
@@ -189,8 +211,8 @@ export async function feeForTransaction(setup: FeeSetup, account: AztecAddress, 
     gasSettings: {
       gasLimits: new Gas(Number(maxDaGas), Number(maxL2Gas)),
       teardownGasLimits: new Gas(0, 0),
-      maxFeesPerGas: setup.policy.maxFeesPerGas,
-      maxPriorityFeesPerGas: setup.policy.maxPriorityFeesPerGas,
+      maxFeesPerGas: policy.maxFeesPerGas,
+      maxPriorityFeesPerGas: policy.maxPriorityFeesPerGas,
     },
   } as never
 }

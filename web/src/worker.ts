@@ -7,7 +7,7 @@
 //
 // The page (page.ts) forwards `{ id, cmd, args }` here and the answers back to the Flutter host.
 import type { AztecSession, CastArguments, InputAttestation } from '@crisp-e3/aztec'
-import type { FeeSetup, TicketRequest } from './fee'
+import type { FeeSetup, HeldTicket, TicketRequest } from './fee'
 import type { DeployedCrispAztec } from './register'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
@@ -210,7 +210,25 @@ async function acquireTx(who: string, actionId?: string): Promise<() => void> {
   }
 }
 
-/** The host saved what a `txProven` message carried: the transaction may be sent. */
+/**
+ * A ticket the CRISP server just issued, with the keys of the account it is for, goes to the host to be saved with the action BEFORE the
+ * transaction is built: the server hands a credential one ticket at a time, so a restart (or a failed attempt) must reuse this one, with
+ * this account, instead of asking again and being told "still valid". The host's `ack` says it is written; its `nack` stops the transaction.
+ */
+async function checkpointTicket(ticket: unknown, account: AccountKeys): Promise<void> {
+  if (!txCheckpoint) return
+  const id = nextCheckpoint++
+  const acked = new Promise<void>((resolve, reject) => {
+    acks.set(id, { resolve, reject })
+    setTimeout(() => {
+      if (acks.delete(id)) reject(new Error('The app did not confirm that it saved the fee ticket, so the transaction was not built'))
+    }, ACK_TIMEOUT_MS)
+  })
+  post({ type: 'ticketIssued', id, actionId: txAction, ticket, account })
+  await acked
+}
+
+/** The host saved what a `txProven`: the transaction may be sent. */
 async function ack(args: Json): Promise<Json> {
   const waiting = acks.get(args.id)
   acks.delete(args.id)
@@ -569,23 +587,32 @@ async function newAccount(): Promise<Json> {
 }
 
 /**
- * The poll contract as ONE sponsored transaction sends it: from `keys`' account (a fresh one when none are given), and `pay`, which asks the
- * CRISP server for the transaction's ticket (for the request and that account only) and arms the client with it. Call `pay` once, when the
- * credential exists and BEFORE the transaction is built: the ticket fixes the gas limits the transaction declares, and the same ticket
- * pays its simulation and its send. The ticket never comes from, or links to, the reader account or an earlier transaction.
+ * The poll contract as ONE sponsored transaction sends it: from `keys`' account, and `pay`, which gets the transaction's ticket (for the
+ * request and that account only) and arms the client with it. Call `pay` once, when the credential exists and BEFORE the transaction is
+ * built: the ticket fixes the gas limits the transaction declares, and the same ticket pays its simulation and its send.
+ *
+ * `held` is the ticket the host kept for this action: while it lives it is reused (the server answers "still valid" to a second request),
+ * and a ticket asked for here goes to the host to be kept (`checkpointTicket`) before anything is built. The ticket never comes from, or
+ * links to, the reader account or an earlier transaction.
  */
-async function transactionClient(keys: AccountKeys | undefined): Promise<{ client: DeployedCrispAztec; pay: (request: TicketRequest) => Promise<void> }> {
+async function transactionClient(keys: AccountKeys, held: HeldTicket): Promise<{ client: DeployedCrispAztec; pay: (request: TicketRequest) => Promise<void> }> {
   const { client, session } = requireClient()
-  const { Fq, Fr } = await import('@aztec-labs/foundation/curves/bn254')
-  const account = await openAccount(session, keys ?? { secret: Fr.random().toString(), salt: Fr.random().toString(), signingKey: Fq.random().toString() })
+  const account = await openAccount(session, keys)
   // The client keeps this session object: `pay` sets its `fee` before anything is sent (until then it is the setup's guard).
   const sender = { ...session, address: account.address, fee: session.feeMod.sessionFee(session.feeSetup) }
   return {
     client: client.withSession(sender as never),
     pay: async (request) => {
-      sender.fee = await session.feeMod.feeForTransaction(session.feeSetup, account.address, request)
+      const before = held.ticket
+      sender.fee = await session.feeMod.feeForTransaction(session.feeSetup, account.address, request, held)
+      if (held.ticket && held.ticket !== before) await checkpointTicket(held.ticket, keys)
     },
   }
+}
+
+const randomKeys = async (): Promise<AccountKeys> => {
+  const { Fq, Fr } = await import('@aztec-labs/foundation/curves/bn254')
+  return { secret: Fr.random().toString(), salt: Fr.random().toString(), signingKey: Fq.random().toString() }
 }
 
 async function register(args: Json): Promise<Json> {
@@ -595,7 +622,8 @@ async function register(args: Json): Promise<Json> {
   progress('preparing', 'Preparing the registration')
   const release = await acquireTx('your registration', args.actionId)
   try {
-    const { client: sender, pay } = await transactionClient(args.account as AccountKeys)
+    const held: HeldTicket = { ticket: args.ticket }
+    const { client: sender, pay } = await transactionClient(args.account as AccountKeys, held)
     const sent = await timed('register_total', timings, () =>
       sender.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof, onCapsule: (proof) => pay({ kind: 'register', e3Id: BigInt(args.e3Id), proof }) }),
     )
@@ -703,7 +731,7 @@ const toBigints = (fields: string[]): bigint[] => fields.map((field) => BigInt(f
 
 /** `cast`: the two base proofs made on the phone, the attestation from `stage`, and a ClientIVC proof of the Aztec transaction. */
 async function cast(args: Json): Promise<Json> {
-  requireClient()
+  const { session } = requireClient()
   const timings: Record<string, number> = {}
   const attestation = args.attestation as InputAttestation
   const castArguments: CastArguments = {
@@ -739,10 +767,13 @@ async function cast(args: Json): Promise<Json> {
   try {
     // Sent from an account of its own (the slot key authorizes the cast; the account only sends), paid with a ticket whose credential is
     // the staging pass the server accepted for this ballot (its tag, kept in the attestation `stage` returned).
+    // Only the CrispFpc asks for the tag; a testnet ballot saved before it was kept (the SponsoredFPC pays) resumes without one.
     const tag = (attestation as InputAttestation & { stagingTag?: string }).stagingTag
-    if (!tag) throw new Error('The saved attestation carries no staging pass tag: stage the ballot again.')
-    const { client: sender, pay } = await transactionClient(undefined)
-    await pay({ kind: 'cast', e3Id: BigInt(args.e3Id), tag })
+    if (session.feeSetup.kind === 'fpc' && !tag) throw new Error('The saved attestation carries no staging pass tag: stage the ballot again.')
+    // The cast's account is made per attempt and kept with its ticket: a resumed attempt sends from the same account with the same ticket.
+    const held: HeldTicket = { ticket: args.ticket }
+    const { client: sender, pay } = await transactionClient((args.castAccount as AccountKeys | undefined) ?? (await randomKeys()), held)
+    await pay({ kind: 'cast', e3Id: BigInt(args.e3Id), tag: tag ?? '' })
     const sent = await timed('cast_total', timings, () => sender.cast(castArguments))
     // False would mean the transaction reached the node without the host saving it first (the host warns).
     return { ...sent, checkpointed: checkpointsDone > checkpointsBefore, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
