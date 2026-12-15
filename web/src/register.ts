@@ -44,6 +44,9 @@ export async function registrationCapsule(contract: AztecAddress, sender: AztecA
   return new Capsule(contract, new Fr(PROOF_CAPSULE_SLOT), fields, sender)
 }
 
+/** The capsule's fields, each as a 32-byte big-endian word, concatenated. */
+export const capsuleHex = (capsule: Capsule): string => `0x${capsule.data.map((field) => field.toBigInt().toString(16).padStart(64, '0')).join('')}`
+
 const artifactOf = async (name: 'CrispAztec' | 'ZKPassportRegistry') =>
   loadContractArtifact((await (name === 'CrispAztec' ? import('./zkpassport-registry/CrispAztec.json') : import('./zkpassport-registry/ZKPassportRegistry.json'))).default as never)
 
@@ -64,7 +67,17 @@ class DeployedCrispAztec extends CrispAztec {
     return new DeployedCrispAztec(session, contract as never, getAddress((result as { interfold: { toString(): string } }).interfold.toString()))
   }
 
-  override async register(args: { e3Id: bigint; slot: Address; proof: ProofResult }) {
+  /** The same contract as sent by another session: each sponsored transaction has an account of its own (`transactionClient` in worker.ts). */
+  withSession(session: AztecSession): DeployedCrispAztec {
+    return new DeployedCrispAztec(session, this.contract as never, this.interfold)
+  }
+
+  /**
+   * `onCapsule` gets the proof capsule as the fee service verifies it before a registration ticket (the fields as 32-byte big-endian
+   * words, `0x` hex). It is awaited before the transaction is built: the caller asks for the ticket there, because the ticket fixes the
+   * gas limits the transaction declares.
+   */
+  override async register(args: { e3Id: bigint; slot: Address; proof: ProofResult; onCapsule?: (capsule: string) => Promise<void> }) {
     mark('register: read the round')
     const round = await this.getRound(args.e3Id)
     if (!round) throw new Error(`Round ${args.e3Id} is not open on Aztec yet`)
@@ -79,6 +92,7 @@ class DeployedCrispAztec extends CrispAztec {
     const withNationality = round.nationalityMode !== 0
     mark('register: build the proof capsule')
     const capsule = await registrationCapsule(this.contract.address, this.session.address, args.proof, registrationSubproofs(round))
+    await args.onCapsule?.(capsuleHex(capsule))
     const methods = this.contract.methods
     const call =
       withAge && withNationality

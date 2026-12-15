@@ -142,7 +142,14 @@ class AztecPolls {
     if (_workerReady) return;
     await engine.ensureStarted();
     final deployment = await this.deployment();
-    await engine.call('init', {'nodeUrl': config.aztecNodeUrl, 'aztecContract': deployment.aztecContract, 'interfold': deployment.interfold});
+    await engine.call('init', {
+      'nodeUrl': config.aztecNodeUrl,
+      'aztecContract': deployment.aztecContract,
+      'interfold': deployment.interfold,
+      // Mainnet only: our own fee payer, with tickets from the CRISP server. The testnet passes none and Aztec's SponsoredFPC pays.
+      if (config.feeFpc != null) 'feeFpc': config.feeFpc,
+      if (config.feeFpc != null) 'feeTicketUrl': config.feeTicketUrl,
+    });
     _workerReady = true;
   }
 
@@ -323,10 +330,16 @@ class AztecPolls {
           throw StateError('The action no longer owns its saved record, so the transaction is not saved.');
         }
       };
+      // A fee ticket the worker is issued goes into the action's secrets (with its account) before the transaction is built.
+      engine.onTicketIssued = (issued) async {
+        if (issued.actionId != owner.id) throw StateError('The fee ticket belongs to another action than the one that holds the queue.');
+        if (!await keepTicket(owner, issued.ticket, issued.account)) throw StateError('The action no longer owns its saved record, so the ticket is not saved.');
+      };
       try {
         return await body(owner.id);
       } finally {
         engine.onTxProven = null;
+        engine.onTicketIssued = null;
         _txRunning = null;
         engine.trace('$what: the transaction lock is released');
       }
@@ -334,6 +347,41 @@ class AztecPolls {
     _txTail = done.then((_) {}, onError: (Object _) {});
     return done;
   }
+
+  /// Keeps [ticket] and the [account] it is for in the secrets of [owner] (still the poll's record): a retry or a resume reuses them while the ticket
+  /// lives, because the server answers "still valid" to a second request for the same credential. Returns false when the record is gone.
+  Future<bool> keepTicket(PendingAction owner, Map<String, dynamic> ticket, Map<String, dynamic> account) => pending.exclusive(() async {
+    final current = await pending.store.read(owner.key);
+    if (current == null || current.id != owner.id) return false;
+    final secret = await pending.readSecrets(owner) ?? <String, dynamic>{};
+    secret['ticket'] = ticket;
+    secret['ticketAccount'] = account;
+    await pending.secrets.write(owner.secretKey, secret);
+    return true;
+  });
+
+  /// The ticket (and account) [owner] kept, or null when there is none or it expires within [ticketMargin] (the worker then asks anew).
+  Future<({Map<String, dynamic> ticket, Map<String, dynamic> account})?> keptTicket(PendingAction owner) async {
+    final secret = await pending.readSecrets(owner);
+    final ticket = secret?['ticket'];
+    final account = secret?['ticketAccount'];
+    if (ticket is! Map<String, dynamic> || account is! Map<String, dynamic>) return null;
+    final expiresAt = int.tryParse('${ticket['expiresAt']}');
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (expiresAt == null || expiresAt - now <= ticketMargin.inSeconds) return null;
+    return (ticket: ticket, account: account);
+  }
+
+  /// Forgets the kept ticket (the chain said it was spent): the next attempt asks the server anew, which decides. Its account goes too, which a
+  /// cast makes per attempt; a registration's own account stays under `account`, because its proof is bound to it.
+  Future<void> dropTicket(PendingAction owner) => pending.exclusive(() async {
+    final secret = await pending.readSecrets(owner);
+    if (secret == null || !secret.containsKey('ticket')) return;
+    secret
+      ..remove('ticket')
+      ..remove('ticketAccount');
+    await pending.secrets.write(owner.secretKey, secret);
+  });
 
   /// What the transaction command that holds the one-at-a-time lock is ("your registration"), or `null`.
   String? _txRunning;
@@ -586,6 +634,11 @@ class RegistrationSession extends ChangeNotifier {
   /// When the ZKPassport request was made (unix seconds): the proof is generated after it.
   int? _requestedAt;
 
+  /// The keys of the fresh throwaway account this registration is sent from (`newAccount` of the engine), made before the ZKPassport proof
+  /// was asked for because the proof is bound to its address. Kept with the saved proof (a restart resumes with both) and used for nothing
+  /// else: the phone's long-lived account only reads, and every other sponsored transaction has an account of its own.
+  Map<String, dynamic>? _account;
+
   /// Carrying on from what the phone saved of an earlier run (a proof or a proven transaction), not starting from a scan.
   bool resumed = false;
 
@@ -600,6 +653,10 @@ class RegistrationSession extends ChangeNotifier {
   StreamSubscription<void>? _restarts;
   bool _cancelled = false;
   int _restartsSurvived = 0;
+
+  /// The id of the ZKPassport request this session started (null until the engine answered): the engine holds one request at a time, and an
+  /// event of another one (a session this one replaced, or that replaced it) is not this session's.
+  String? _requestId;
 
   /// Held from the start to the outcome of the registration transaction (done, failed or cancelled), not to the end of [run]: [run] returns
   /// once the ZKPassport app is open, and the proof and the transaction come later.
@@ -671,6 +728,7 @@ class RegistrationSession extends ChangeNotifier {
     final scope = poll.scope;
     if (scope == null) throw PollBlocked('The poll has no ZKPassport scope. Pull down to refresh and try again.');
     final status = await _polls.roundStatus(poll);
+    if (_cancelled) return;
     if (!status.opened) {
       throw PollBlocked('The round is not open on Aztec yet: the keeper has not relayed it from Ethereum. Try again in a few minutes.');
     }
@@ -678,6 +736,7 @@ class RegistrationSession extends ChangeNotifier {
     final key = await _polls.secrets.slotKeyOrCreate(poll.e3Id);
     slot = key;
     final saved = await _savedRegistration();
+    if (_cancelled) return;
     if (status.isRegistered(key.address)) {
       if (saved == null) throw PollBlocked('This phone is already registered for the poll.');
       // The registration the phone was waiting for is on Aztec.
@@ -696,17 +755,31 @@ class RegistrationSession extends ChangeNotifier {
     if (poll.rules.allowMockDocuments && !_polls.config.allowMockDocuments) {
       throw PollBlocked('This poll accepts test documents, which this network does not allow. Do not register for this poll.');
     }
-    final address = await _polls.connect(onStep: (s) => _set(RegistrationStep.preparing, s.text, since: s.since));
+    await _polls.connect(onStep: (s) => _set(RegistrationStep.preparing, s.text, since: s.since));
+    // After every await a cancelled session stops: it must not make an account or replace the engine's ZKPassport request, which a newer
+    // session may already hold.
+    if (_cancelled) return;
     final rules = await _polls.engine.call('checkRules', {
       'nationalityMode': poll.rules.nationalityMode.index,
       'countries': poll.rules.countries,
       'nationalityCommitment': poll.rules.nationalityCommitment,
     });
     if (rules['ok'] != true) throw PollBlocked('${rules['reason']} Do not register for this poll.');
+    if (_cancelled) return;
     final requirements = await _polls.engine.call('zkpassportRequirements');
+    if (_cancelled) return;
     if (saved != null && await _resume(saved, requirements)) return;
+    if (_cancelled) return;
+
+    // The account this registration is sent from, before the proof is asked for (the proof is bound to its address): fresh, so nothing ties
+    // it to this phone's other transactions, and the fee ticket the CRISP server issues for the registration names it alone.
+    final fresh = await _polls.engine.call('newAccount');
+    if (_cancelled) return;
+    _account = fresh['keys'] as Map<String, dynamic>;
+    final address = fresh['address'] as String;
 
     await _passportEvents?.cancel();
+    if (_cancelled) return;
     _passportEvents = _polls.engine.passport.listen(_onPassport);
     _progress = _polls.engine.progress.listen((p) {
       if (step == RegistrationStep.registering) _set(RegistrationStep.registering, _progressText(p));
@@ -723,10 +796,13 @@ class RegistrationSession extends ChangeNotifier {
       'circuitsVersion': requirements['circuitsVersion'],
       'returnDeepLink': _polls.config.returnLink,
     });
+    _requestId = request['requestId'] as String?;
+    if (_cancelled) return;
     url = request['url'] as String;
     _requestedAt = requestedAt;
     debugPrint('[polls] ZKPassport request ${request['requestId']}: $url');
     _set(RegistrationStep.waitingForPassport, 'Open the ZKPassport app to scan your document');
+    if (_cancelled) return;
     await openPassportApp();
   }
 
@@ -756,8 +832,11 @@ class RegistrationSession extends ChangeNotifier {
     }
     final secret = await _polls.pending.readSecrets(saved);
     final proof = secret?['proof'];
+    final account = secret?['account'];
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (proof is! Map<String, dynamic> || !saved.registrationProofUsable(now, (requirements['validitySeconds'] as num).toInt())) {
+    // A proof saved without its account (by an earlier version) is bound to the phone's long-lived account, which no longer sends: scan again.
+    if (account is Map<String, dynamic>) _account = account;
+    if (proof is! Map<String, dynamic> || account is! Map<String, dynamic> || !saved.registrationProofUsable(now, (requirements['validitySeconds'] as num).toInt())) {
       _polls.engine.trace('resume: the saved ZKPassport proof is gone or too old; scanning again');
       await _polls.pending.settle(saved);
       hasSavedProgress = false;
@@ -778,6 +857,9 @@ class RegistrationSession extends ChangeNotifier {
 
   void _onPassport(Map<String, dynamic> event) {
     if (_cancelled || !active) return;
+    // An event of another request than this session's is not its own (the engine holds one at a time).
+    final requestId = event['requestId'];
+    if (requestId != null && _requestId != null && requestId != _requestId) return;
     switch (event['event']) {
       case 'bridgeConnected':
         bridgeConnected = true;
@@ -817,6 +899,8 @@ class RegistrationSession extends ChangeNotifier {
       _pendingKey,
       {
         'proof': {'name': proof['name'], 'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
+        // The proof is bound to this account's address: a resumed registration must send from it.
+        'account': _account,
       },
       action,
     );
@@ -831,6 +915,8 @@ class RegistrationSession extends ChangeNotifier {
     _set(RegistrationStep.registering, 'Proof received (${proof['name']}, circuits ${proof['version']}). Registering on Aztec');
     try {
       final owner = saved ?? await _saveProof(proof);
+      // The ticket an earlier attempt of this registration was issued (kept with its proof): reused while it lives.
+      final held = await _polls.keptTicket(owner);
       final result = await _polls.withTxCheckpoints(
         owner,
         (actionId) => _polls.engine.call(
@@ -840,6 +926,8 @@ class RegistrationSession extends ChangeNotifier {
             'e3Id': poll.e3Id.toString(),
             'slot': slot!.address,
             'proof': {'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
+            'account': _account,
+            if (held != null) 'ticket': held.ticket,
           },
           const Duration(minutes: 20),
         ),
@@ -858,6 +946,10 @@ class RegistrationSession extends ChangeNotifier {
         unawaited(_resumeAfterRestart());
       }
     } catch (cause) {
+      if (cause is EngineException && isTicketSpent(cause.message)) {
+        final owner = await _savedRegistration();
+        if (owner != null) await _polls.dropTicket(owner);
+      }
       _fail(cause);
     } finally {
       await _polls.engine.call('passport.cancel').catchError((Object _) => <String, dynamic>{});
@@ -1475,33 +1567,44 @@ class CastSession extends ChangeNotifier {
     _enter(CastStep.transaction, 'Running the transaction in the Aztec simulator');
     final watch = Stopwatch()..start();
     final attestation = action.attestation!;
-    final result = await polls.withTxCheckpoints(
-      action,
-      (actionId) => polls.engine.call(
-        'cast',
-        {
-          'actionId': actionId,
-          'e3Id': poll.e3Id.toString(),
-          'encryptionVk': proofs.encryption.vk,
-          'encryptionProof': proofs.encryption.proof,
-          'encryptionPublicInputs': proofs.encryption.publicInputs,
-          'crispVk': proofs.ballot.vk,
-          'crispProof': proofs.ballot.proof,
-          'slot': context.slot,
-          'ctCommitment': action.ctCommitment,
-          'encryptedVoteHash': attestation['encryptedVoteHash'],
-          'parentIndexPlusOne': action.parentIndexPlusOne,
-          'prevCommitment': _field(proofs.ballot.publicInputs[0]).toString(),
-          'censusRoot': context.status.censusRoot,
-          'attestation': attestation,
-          'encryptedVote': action.ciphertext,
-          'stagingCounter': action.stagingCounter,
-        },
-        const Duration(minutes: 30),
-      ),
-      what: isMask ? 'your mask' : 'your ballot',
-      onWait: (earlier) => _enter(CastStep.transaction, 'Waiting for $earlier to be sent'),
-    );
+    // The ticket (and the account it is for) an earlier attempt of this action was issued: the cast's account is per attempt, so a resumed
+    // attempt sends from the same one, with the same ticket, while it lives.
+    final held = await polls.keptTicket(action);
+    final Map<String, dynamic> result;
+    try {
+      result = await polls.withTxCheckpoints(
+        action,
+        (actionId) => polls.engine.call(
+          'cast',
+          {
+            if (held != null) 'ticket': held.ticket,
+            if (held != null) 'castAccount': held.account,
+            'actionId': actionId,
+            'e3Id': poll.e3Id.toString(),
+            'encryptionVk': proofs.encryption.vk,
+            'encryptionProof': proofs.encryption.proof,
+            'encryptionPublicInputs': proofs.encryption.publicInputs,
+            'crispVk': proofs.ballot.vk,
+            'crispProof': proofs.ballot.proof,
+            'slot': context.slot,
+            'ctCommitment': action.ctCommitment,
+            'encryptedVoteHash': attestation['encryptedVoteHash'],
+            'parentIndexPlusOne': action.parentIndexPlusOne,
+            'prevCommitment': _field(proofs.ballot.publicInputs[0]).toString(),
+            'censusRoot': context.status.censusRoot,
+            'attestation': attestation,
+            'encryptedVote': action.ciphertext,
+            'stagingCounter': action.stagingCounter,
+          },
+          const Duration(minutes: 30),
+        ),
+        what: isMask ? 'your mask' : 'your ballot',
+        onWait: (earlier) => _enter(CastStep.transaction, 'Waiting for $earlier to be sent'),
+      );
+    } on EngineException catch (refused) {
+      if (isTicketSpent(refused.message)) await polls.dropTicket(action);
+      rethrow;
+    }
     timings['transaction'] = watch.elapsedMilliseconds;
     if (result['checkpointed'] != true) polls.engine.trace('WARNING the proven transaction was sent without being saved first; a stop now cannot be resumed safely');
     debugPrint('[polls] cast tx ${result['txHash']} (${result['timings']}, pxe ${result['pxe']})');

@@ -72,6 +72,13 @@ const attestationMargin = Duration(minutes: 10);
 
 /// Whether the CRISP server refused a staging request because its pass tag was used before (`TAG_USED`, "The staging pass was already
 /// used"). The server refuses any second use of a tag, whatever the bytes. That is "spent", not a failure: the ballot takes the next counter.
+/// A kept fee ticket is reused only while it has at least this long to live (proving takes a minute or two; the transaction expires with it).
+const ticketMargin = Duration(seconds: 60);
+
+/// The chain refused a transaction because its fee ticket was already spent (its nullifier exists): the kept ticket is dropped and the next
+/// attempt asks the server anew.
+bool isTicketSpent(String message) => RegExp(r'nullifier|already (exist|spent|used)', caseSensitive: false).hasMatch(message) && !isTagUsed(message);
+
 bool isTagUsed(String message) => message.toLowerCase().contains('staging pass was already used');
 
 /// How many times a ballot is made again, in all, when it keeps losing the race for its slot.

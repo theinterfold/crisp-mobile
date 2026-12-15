@@ -400,4 +400,12 @@ void main() {
       expect(percent(4, 100000), lessThan(100));
     });
   });
+
+  group('fee tickets', () {
+    test('a ticket the chain says was spent is recognized, a spent staging pass is not one', () {
+      expect(isTicketSpent('Invalid tx: Existing nullifier 0x12'), isTrue);
+      expect(isTicketSpent('the staging pass was already used'), isFalse);
+      expect(isTicketSpent('the node did not answer'), isFalse);
+    });
+  });
 }

@@ -37,6 +37,20 @@ class ProvenTx {
   final String? actionId;
 }
 
+/// A fee ticket the CRISP server issued to the worker for an action's transaction, with the keys of the throwaway account it is for. The host
+/// keeps both with the action (see `checkpointTicket` in worker.ts): the server hands a credential one ticket at a time, so a retry or a
+/// resume must reuse this one with this account.
+class IssuedTicket {
+  const IssuedTicket({required this.ticket, required this.account, this.actionId});
+
+  /// `{ ticketId, expiresAt, maxL2Gas, maxDaGas, signature }`, as the server answered.
+  final Map<String, dynamic> ticket;
+
+  /// `{ secret, salt, signingKey }` of the account the ticket is for.
+  final Map<String, dynamic> account;
+  final String? actionId;
+}
+
 /// A command the page or the worker refused.
 class EngineException implements Exception {
   EngineException(this.command, this.message, {this.diagnostics, this.report});
@@ -133,6 +147,10 @@ class AztecEngine with WidgetsBindingObserver {
   /// not sent.
   Future<void> Function(ProvenTx tx)? onTxProven;
 
+  /// Called with each fee ticket the worker was issued, before it builds the transaction. The worker waits until this returns: the action
+  /// writes the ticket and its account down, so a retry or a restart reuses them. If it throws, the transaction is not built.
+  Future<void> Function(IssuedTicket ticket)? onTicketIssued;
+
   /// Counts the engines made so far (it advances when one is torn down): a checkpoint belongs to the worker that made it.
   var _generation = 0;
 
@@ -155,6 +173,25 @@ class AztecEngine with WidgetsBindingObserver {
     } catch (error) {
       // No ack: the worker is told to drop the transaction instead of waiting for the ack that will not come.
       trace('checkpoint: could not save the proven transaction ${tx.txHash.substring(0, 10)}…: $error');
+      _answerCheckpoint(id, generation, saved: false);
+    }
+  }
+
+  Future<void> _checkpointTicket(Map<String, dynamic> message) async {
+    final id = message['id'];
+    final generation = _generation;
+    try {
+      final save = onTicketIssued;
+      if (save == null) throw StateError('No action owns this ticket to save it.');
+      await save(IssuedTicket(
+        ticket: Map<String, dynamic>.from(message['ticket'] as Map),
+        account: Map<String, dynamic>.from(message['account'] as Map),
+        actionId: message['actionId'] as String?,
+      ));
+      trace('checkpoint: the fee ticket is saved');
+      _answerCheckpoint(id, generation, saved: true);
+    } catch (error) {
+      trace('checkpoint: could not save the fee ticket: $error');
       _answerCheckpoint(id, generation, saved: false);
     }
   }
@@ -458,6 +495,8 @@ class AztecEngine with WidgetsBindingObserver {
         _passport.add(message..remove('type'));
       case 'txProven':
         unawaited(_checkpointTx(message));
+      case 'ticketIssued':
+        unawaited(_checkpointTicket(message));
       case 'ws':
         unawaited(_socketCommand(message));
       case 'diag':

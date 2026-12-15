@@ -62,7 +62,8 @@ flutter build apk --release --target-platform android-arm64 \
   --dart-define=NETWORK=mainnet \
   --dart-define=MAINNET_BOARD=0x...                       `# CrispSignalAztec on Ethereum mainnet` \
   --dart-define=MAINNET_SERVER_URL=https://...            `# CRISP server in Aztec mode for mainnet` \
-  --dart-define=MAINNET_ZKPASSPORT_DOMAIN=...             `# the domain the mainnet CrispAztec was deployed with`
+  --dart-define=MAINNET_ZKPASSPORT_DOMAIN=...             `# the domain the mainnet CrispAztec was deployed with` \
+  --dart-define=MAINNET_FEE_FPC=0x...                     `# the CrispFpc on Aztec mainnet that pays voters' fees (32-byte address)`
 ```
 
 Optional: `MAINNET_RPC_URL` (development only, see below), `MAINNET_AZTEC_NODE_URL` (default `https://aztec-mainnet.drpc.org`),

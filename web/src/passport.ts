@@ -152,6 +152,9 @@ export async function startPassportRequest(args: PassportArgs, emit: (event: Jso
   const bound = query.bind('user_address', args.aztecAddress as `0x${string}`)
   const request = (aztecNetwork === undefined ? bound : bound.bind('chain', aztecNetwork)).done()
   active = { zkPassport, requestId: request.requestId, connected: false }
+  // Every event names its request, so the host can ignore one of a request it has since replaced.
+  const send = emit
+  emit = (event) => send({ ...event, requestId: request.requestId })
 
   request.onBridgeConnect(() => {
     if (active) active.connected = true

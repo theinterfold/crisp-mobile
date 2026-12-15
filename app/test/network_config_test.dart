@@ -11,6 +11,7 @@ void main() {
     'MAINNET_BOARD': '0x1111111111111111111111111111111111111111',
     'MAINNET_SERVER_URL': 'https://crisp.example.org/aztec',
     'MAINNET_ZKPASSPORT_DOMAIN': 'poll.theinterfold.com',
+    'MAINNET_FEE_FPC': '0x23e66d96c5505dfecf1cb8f61414c9a6446c6d737a686a88d8734199f77f14da',
   };
 
   test('testnet is the default and keeps the values the app always had', () {
@@ -25,6 +26,8 @@ void main() {
     expect(AztecPollConfig.fromDefines(const {'NETWORK': 'testnet'}).board, config.board);
     // Ethereum is read through the CRISP server, not a provider.
     expect(config.rpcUrl, 'https://private-crisp.theinterfold.com/aztec/chain/rpc');
+    // Aztec's SponsoredFPC pays on the testnet: no fee payer of ours is passed to the engine.
+    expect(config.feeFpc, isNull);
   });
 
   test('mainnet takes the required deployments and fixes the rest', () {
@@ -36,6 +39,9 @@ void main() {
     expect(config.zkPassportDomain, 'poll.theinterfold.com');
     expect(config.chainId, 1);
     expect(config.interfold, '0x28cF63B459e6218C69EA97ea7D90541cf648c715');
+    expect(config.feeFpc, mainnetDefines['MAINNET_FEE_FPC']);
+    // Tickets come from the CRISP server: no separate ticket service.
+    expect(config.feeTicketUrl, 'https://crisp.example.org/aztec/voting/remote-input/fee-ticket');
   });
 
   test('mainnet never offers mock documents and links to production', () {
@@ -61,8 +67,12 @@ void main() {
       throwsA(isA<StateError>().having(
         (e) => e.message,
         'message',
-        allOf(contains('MAINNET_BOARD is not set'), contains('MAINNET_SERVER_URL is not set'), contains('MAINNET_ZKPASSPORT_DOMAIN is not set')),
+        allOf(contains('MAINNET_BOARD is not set'), contains('MAINNET_SERVER_URL is not set'), contains('MAINNET_ZKPASSPORT_DOMAIN is not set'), contains('MAINNET_FEE_FPC is not set')),
       )),
+    );
+    expect(
+      () => AztecPollConfig.fromDefines({...mainnetDefines, 'MAINNET_FEE_FPC': '0x1234'}),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', contains('MAINNET_FEE_FPC is not an Aztec address'))),
     );
     expect(
       () => AztecPollConfig.fromDefines({...mainnetDefines, 'MAINNET_BOARD': ''}),
