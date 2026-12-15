@@ -30,14 +30,15 @@ class AztecPollConfig {
     this.paramSet = 4,
     this.allowMockDocuments = true,
     this.siteUrl = _testnetSite,
-  });
+  }) : feeFpc = null;
 
-  /// Production. [board], [serverUrl] and [zkPassportDomain] are deployments that do not exist yet: they have no defaults (build it with
-  /// [AztecPollConfig.fromDefines], which refuses empty ones).
+  /// Production. [board], [serverUrl], [zkPassportDomain] and [feeFpc] are deployments that do not exist yet: they have no defaults (build it
+  /// with [AztecPollConfig.fromDefines], which refuses empty ones).
   const AztecPollConfig.mainnet({
     required this.board,
     required this.serverUrl,
     required this.zkPassportDomain,
+    required String this.feeFpc,
     this.rpcOverride,
     this.aztecNodeUrl = 'https://aztec-mainnet.drpc.org',
     this.aztecExplorerUrl = 'https://aztecscan.xyz',
@@ -55,7 +56,7 @@ class AztecPollConfig {
         siteUrl = _mainnetSite;
 
   /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`, and a mainnet build needs
-  /// `MAINNET_BOARD`, `MAINNET_SERVER_URL` and `MAINNET_ZKPASSPORT_DOMAIN` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
+  /// `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
   /// `MAINNET_AZTEC_EXPLORER_URL`, `MAINNET_IPFS_GATEWAY`). Throws a [StateError] naming everything that is missing or wrong.
   factory AztecPollConfig.fromDefines(Map<String, String> defines) {
     final network = defines['NETWORK'] ?? 'testnet';
@@ -65,20 +66,26 @@ class AztecPollConfig {
       'MAINNET_BOARD': 'the CrispSignalAztec board on Ethereum mainnet (its mock-documents flag must be false)',
       'MAINNET_SERVER_URL': 'the CRISP server in Aztec mode that serves mainnet rounds',
       'MAINNET_ZKPASSPORT_DOMAIN': 'the domain the mainnet CrispAztec contract on Aztec was deployed with',
+      'MAINNET_FEE_FPC': "the CrispFpc deployed on Aztec mainnet, which pays voters' fees (mainnet has no SponsoredFPC, and the app never falls back to one)",
     };
     final missing = [
       for (final entry in required.entries)
         if ((defines[entry.key] ?? '').isEmpty) '  - ${entry.key} is not set: it is ${entry.value}.',
     ];
+    final fpc = defines['MAINNET_FEE_FPC'] ?? '';
+    if (fpc.isNotEmpty && !_aztecAddress.hasMatch(fpc)) {
+      missing.add('  - MAINNET_FEE_FPC is not an Aztec address (0x and 64 hex digits, not zero): "$fpc".');
+    }
     if (missing.isNotEmpty) {
       throw StateError('NETWORK=mainnet cannot run yet, the mainnet deployment is incomplete. Pass --dart-define for:\n${missing.join('\n')}');
     }
     String optional(String key, String fallback) => (defines[key] ?? '').isEmpty ? fallback : defines[key]!;
-    const defaults = AztecPollConfig.mainnet(board: '', serverUrl: '', zkPassportDomain: '');
+    const defaults = AztecPollConfig.mainnet(board: '', serverUrl: '', zkPassportDomain: '', feeFpc: '');
     return AztecPollConfig.mainnet(
       board: defines['MAINNET_BOARD']!,
       serverUrl: defines['MAINNET_SERVER_URL']!,
       zkPassportDomain: defines['MAINNET_ZKPASSPORT_DOMAIN']!,
+      feeFpc: fpc.toLowerCase(),
       rpcOverride: (defines['MAINNET_RPC_URL'] ?? '').isEmpty ? null : defines['MAINNET_RPC_URL'],
       aztecNodeUrl: optional('MAINNET_AZTEC_NODE_URL', defaults.aztecNodeUrl),
       aztecExplorerUrl: optional('MAINNET_AZTEC_EXPLORER_URL', defaults.aztecExplorerUrl),
@@ -91,6 +98,13 @@ class AztecPollConfig {
 
   final String serverUrl;
   final int chainId;
+
+  /// The `CrispFpc` (32-byte Aztec address) that pays voters' fees, or null where Aztec's SponsoredFPC does (the testnet: it passes none to
+  /// the engine). Required on mainnet, which has no SponsoredFPC; a mainnet build never falls back to one.
+  final String? feeFpc;
+
+  /// Where the CRISP server issues fee tickets, derived from [serverUrl]: the app has no ticket service of its own and signs nothing.
+  String get feeTicketUrl => '$serverUrl/voting/remote-input/fee-ticket';
 
   /// An endpoint to read Ethereum through instead of the CRISP server's (development only).
   final String? rpcOverride;
@@ -148,6 +162,8 @@ class AztecPollConfig {
   String l1TxUrl(String hash) => '$explorerUrl/tx/$hash';
 }
 
+final _aztecAddress = RegExp(r'^0x(?!0{64}$)[0-9a-fA-F]{64}$');
+
 const _testnetSite = 'https://poll-testnet.theinterfold.com';
 const _mainnetSite = 'https://poll.theinterfold.com';
 
@@ -166,6 +182,7 @@ final AztecPollConfig kPollConfig = AztecPollConfig.fromDefines(const {
   'MAINNET_BOARD': String.fromEnvironment('MAINNET_BOARD'),
   'MAINNET_SERVER_URL': String.fromEnvironment('MAINNET_SERVER_URL'),
   'MAINNET_ZKPASSPORT_DOMAIN': String.fromEnvironment('MAINNET_ZKPASSPORT_DOMAIN'),
+  'MAINNET_FEE_FPC': String.fromEnvironment('MAINNET_FEE_FPC'),
   'MAINNET_RPC_URL': String.fromEnvironment('MAINNET_RPC_URL'),
   'MAINNET_AZTEC_NODE_URL': String.fromEnvironment('MAINNET_AZTEC_NODE_URL'),
   'MAINNET_AZTEC_EXPLORER_URL': String.fromEnvironment('MAINNET_AZTEC_EXPLORER_URL'),

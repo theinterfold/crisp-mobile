@@ -142,7 +142,14 @@ class AztecPolls {
     if (_workerReady) return;
     await engine.ensureStarted();
     final deployment = await this.deployment();
-    await engine.call('init', {'nodeUrl': config.aztecNodeUrl, 'aztecContract': deployment.aztecContract, 'interfold': deployment.interfold});
+    await engine.call('init', {
+      'nodeUrl': config.aztecNodeUrl,
+      'aztecContract': deployment.aztecContract,
+      'interfold': deployment.interfold,
+      // Mainnet only: our own fee payer, with tickets from the CRISP server. The testnet passes none and Aztec's SponsoredFPC pays.
+      if (config.feeFpc != null) 'feeFpc': config.feeFpc,
+      if (config.feeFpc != null) 'feeTicketUrl': config.feeTicketUrl,
+    });
     _workerReady = true;
   }
 
@@ -574,6 +581,11 @@ class RegistrationSession extends ChangeNotifier {
   /// When the ZKPassport request was made (unix seconds): the proof is generated after it.
   int? _requestedAt;
 
+  /// The keys of the fresh throwaway account this registration is sent from (`newAccount` of the engine), made before the ZKPassport proof
+  /// was asked for because the proof is bound to its address. Kept with the saved proof (a restart resumes with both) and used for nothing
+  /// else: the phone's long-lived account only reads, and every other sponsored transaction has an account of its own.
+  Map<String, dynamic>? _account;
+
   /// Carrying on from what the phone saved of an earlier run (a proof or a proven transaction), not starting from a scan.
   bool resumed = false;
 
@@ -684,7 +696,7 @@ class RegistrationSession extends ChangeNotifier {
     if (poll.rules.allowMockDocuments && !_polls.config.allowMockDocuments) {
       throw PollBlocked('This poll accepts test documents, which this network does not allow. Do not register for this poll.');
     }
-    final address = await _polls.connect(onStep: (s) => _set(RegistrationStep.preparing, s.text, since: s.since));
+    await _polls.connect(onStep: (s) => _set(RegistrationStep.preparing, s.text, since: s.since));
     final rules = await _polls.engine.call('checkRules', {
       'nationalityMode': poll.rules.nationalityMode.index,
       'countries': poll.rules.countries,
@@ -693,6 +705,12 @@ class RegistrationSession extends ChangeNotifier {
     if (rules['ok'] != true) throw PollBlocked('${rules['reason']} Do not register for this poll.');
     final requirements = await _polls.engine.call('zkpassportRequirements');
     if (saved != null && await _resume(saved, requirements)) return;
+
+    // The account this registration is sent from, before the proof is asked for (the proof is bound to its address): fresh, so nothing ties
+    // it to this phone's other transactions, and the fee ticket the CRISP server issues for the registration names it alone.
+    final fresh = await _polls.engine.call('newAccount');
+    _account = fresh['keys'] as Map<String, dynamic>;
+    final address = fresh['address'] as String;
 
     await _passportEvents?.cancel();
     _passportEvents = _polls.engine.passport.listen(_onPassport);
@@ -744,8 +762,11 @@ class RegistrationSession extends ChangeNotifier {
     }
     final secret = await _polls.pending.readSecrets(saved);
     final proof = secret?['proof'];
+    final account = secret?['account'];
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (proof is! Map<String, dynamic> || !saved.registrationProofUsable(now, (requirements['validitySeconds'] as num).toInt())) {
+    // A proof saved without its account (by an earlier version) is bound to the phone's long-lived account, which no longer sends: scan again.
+    if (account is Map<String, dynamic>) _account = account;
+    if (proof is! Map<String, dynamic> || account is! Map<String, dynamic> || !saved.registrationProofUsable(now, (requirements['validitySeconds'] as num).toInt())) {
       _polls.engine.trace('resume: the saved ZKPassport proof is gone or too old; scanning again');
       await _polls.pending.settle(saved);
       hasSavedProgress = false;
@@ -805,6 +826,8 @@ class RegistrationSession extends ChangeNotifier {
       _pendingKey,
       {
         'proof': {'name': proof['name'], 'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
+        // The proof is bound to this account's address: a resumed registration must send from it.
+        'account': _account,
       },
       action,
     );
@@ -828,6 +851,7 @@ class RegistrationSession extends ChangeNotifier {
             'e3Id': poll.e3Id.toString(),
             'slot': slot!.address,
             'proof': {'proof': proof['proof'], 'vkeyHash': proof['vkeyHash'], 'version': proof['version']},
+            'account': _account,
           },
           const Duration(minutes: 20),
         ),

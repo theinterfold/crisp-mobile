@@ -7,7 +7,8 @@
 //
 // The page (page.ts) forwards `{ id, cmd, args }` here and the answers back to the Flutter host.
 import type { AztecSession, CastArguments, InputAttestation } from '@crisp-e3/aztec'
-import type { CrispAztec } from '@crisp-e3/aztec/passport'
+import type { FeeSetup, TicketRequest } from './fee'
+import type { DeployedCrispAztec } from './register'
 import { bytesToHex, hexToBytes, keccak256, recoverAddress, type Address, type Hex } from 'viem'
 import { sign } from 'viem/accounts'
 import { bbCalls, onBbCall } from './native-bb'
@@ -60,7 +61,10 @@ async function timed<T>(name: string, timings: Record<string, number>, fn: () =>
 // Reads of the public logs (no wallet)
 // ---------------------------------------------------------------------------------------------------------------
 
-/** `feeFpc` (the `CrispFpc` that pays, unset on the testnet) and `feeTicketUrl` (where its tickets come from) are the network's fee settings: see `fee.ts`. */
+/**
+ * `feeFpc` (the `CrispFpc` that pays, unset on the testnet) and `feeTicketUrl` (the CRISP server's `/voting/remote-input/fee-ticket`) are the
+ * network's fee settings: see `fee.ts`. A mainnet host always passes both; the testnet passes neither and is paid by the SponsoredFPC.
+ */
 type Config = { nodeUrl: string; aztecContract: Hex; interfold: Address; feeFpc?: string; feeTicketUrl?: string }
 let config: Config | undefined
 let nodePromise: Promise<any> | undefined
@@ -386,9 +390,20 @@ function sendWithoutPreSimulation(wallet: any, wallets: any, contracts: any, std
 /** The part of `connect` that is running, shown by the host ("Starting the Aztec engine"). */
 const connectStep = (label: string) => progress('connect', label)
 
-type Session = { node: any; wallet: any; address: any; fee: AztecSession['fee']; rollupVersion: number; l1ChainId: number; stop: () => Promise<void> }
+type Session = {
+  node: any
+  wallet: any
+  /** The account that READS (simulates views). It never sends a sponsored transaction: those use a fresh account each (`transactionClient`). */
+  address: any
+  fee: AztecSession['fee']
+  feeSetup: FeeSetup
+  feeMod: typeof import('./fee')
+  rollupVersion: number
+  l1ChainId: number
+  stop: () => Promise<void>
+}
 let session: Session | undefined
-let client: CrispAztec | undefined
+let client: DeployedCrispAztec | undefined
 
 /** The connect in flight: one PXE owns the persistent store, so a second `connect` waits for the first instead of opening another. */
 let connecting: Promise<Json> | undefined
@@ -422,7 +437,8 @@ async function openSession(args: Json): Promise<Json> {
   })
   const { Fq, Fr } = mods.bn254
   const node = await getNode()
-  // A first start makes the account's keys; the host keeps them in the OS keystore and passes them back from then on.
+  // A first start makes the READER account's keys (it simulates views and sends nothing); the host keeps them in the OS keystore and passes
+  // them back from then on. Sponsored transactions are sent from fresh accounts of their own (`newAccount`, `transactionClient`).
   const generated = args.account ? undefined : { secret: Fr.random().toString(), salt: Fr.random().toString(), signingKey: Fq.random().toString() }
   const keys: { secret: string; salt: string; signingKey: string } = args.account ?? generated!
 
@@ -453,14 +469,16 @@ async function openSession(args: Json): Promise<Json> {
     const account = await timed('create_account', timings, () =>
       wallet.createSchnorrInitializerlessAccount(Fr.fromHexString(keys.secret), Fr.fromHexString(keys.salt), Fq.fromHexString(keys.signingKey)),
     )
-    const fee = await timed('register_fee_payer', timings, () =>
+    const feeSetup = await timed('register_fee_payer', timings, () =>
       mods.feeMod.connectFee(wallet, node, account.address, { fpc: config!.feeFpc, ticketUrl: config!.feeTicketUrl }),
     )
     session = {
       node,
       wallet,
       address: account.address,
-      fee,
+      fee: mods.feeMod.sessionFee(feeSetup),
+      feeSetup,
+      feeMod: mods.feeMod,
       rollupVersion: await node.getVersion(),
       l1ChainId: await node.getChainId(),
       stop: () => wallet.stop(),
@@ -529,13 +547,52 @@ async function roundOnChain(args: Json): Promise<Json> {
   return { round, slotRegistered }
 }
 
+/** The keys of an account: its address is what a registration's ZKPassport proof is bound to. */
+type AccountKeys = { secret: string; salt: string; signingKey: string }
+
+const openAccount = async (session: Session, keys: AccountKeys) => {
+  const { Fq, Fr } = await import('@aztec-labs/foundation/curves/bn254')
+  return session.wallet.createSchnorrInitializerlessAccount(Fr.fromHexString(keys.secret), Fr.fromHexString(keys.salt), Fq.fromHexString(keys.signingKey))
+}
+
+/**
+ * A fresh throwaway account for ONE sponsored transaction (initializerless: nothing is deployed and nothing is paid). The host asks for it
+ * before a registration's ZKPassport proof (the proof is bound to its address) and keeps its keys with the saved proof until the registration
+ * is done, because the phone may be restarted in between. A cast makes its own inside [transactionClient]. Never the reader account.
+ */
+async function newAccount(): Promise<Json> {
+  const { session } = requireClient()
+  const { Fq, Fr } = await import('@aztec-labs/foundation/curves/bn254')
+  const keys: AccountKeys = { secret: Fr.random().toString(), salt: Fr.random().toString(), signingKey: Fq.random().toString() }
+  const account = await openAccount(session, keys)
+  return { address: account.address.toString(), keys }
+}
+
+/**
+ * The poll contract as ONE sponsored transaction sends it: from `keys`' account (a fresh one when none are given) and paying with one
+ * ticket the CRISP server issues for `request` and that account only, asked when the wallet first builds the payment (the simulation and
+ * the send share it). The ticket never comes from, or links to, the reader account or an earlier transaction.
+ */
+async function transactionClient(keys: AccountKeys | undefined, request: () => TicketRequest): Promise<DeployedCrispAztec> {
+  const { client, session } = requireClient()
+  const { Fq, Fr } = await import('@aztec-labs/foundation/curves/bn254')
+  const account = await openAccount(session, keys ?? { secret: Fr.random().toString(), salt: Fr.random().toString(), signingKey: Fq.random().toString() })
+  const fee = await session.feeMod.feeForTransaction(session.feeSetup, account.address, request)
+  return client.withSession({ ...session, address: account.address, fee } as never)
+}
+
 async function register(args: Json): Promise<Json> {
-  const { client } = requireClient()
+  requireClient()
+  if (!args.account) throw new Error('A registration is sent from the account its proof is bound to: pass its keys (`newAccount`).')
   const timings: Record<string, number> = {}
   progress('preparing', 'Preparing the registration')
   const release = await acquireTx('your registration', args.actionId)
   try {
-    const sent = await timed('register_total', timings, () => client.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof }))
+    let capsule: string | undefined
+    const sender = await transactionClient(args.account as AccountKeys, () => ({ kind: 'register', e3Id: BigInt(args.e3Id), proof: capsule! }))
+    const sent = await timed('register_total', timings, () =>
+      sender.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof, onCapsule: (hex) => (capsule = hex) }),
+    )
     return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
   } finally {
     release()
@@ -631,14 +688,16 @@ async function stage(args: Json): Promise<Json> {
   if (!(await isSignedBy(attested, attestation.signature, args.availabilitySigner))) throw new Error('The attestation is not signed by the availability signer')
   timings['attestation_check'] = Math.round(performance.now() - checking)
   // `bbCalls` says whether the staging pass proof ran on the native prover (calls to `/__bbapi`) or somewhere else.
-  return { attestation, timings, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
+  // The tag of the pass the server accepted is the credential of this ballot's fee ticket (`cast`); the host keeps it with the attestation.
+  const stagingTag = stagingPass.publicInputs[5]
+  return { attestation: { ...attestation, stagingTag }, timings, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
 }
 
 const toBigints = (fields: string[]): bigint[] => fields.map((field) => BigInt(field))
 
 /** `cast`: the two base proofs made on the phone, the attestation from `stage`, and a ClientIVC proof of the Aztec transaction. */
 async function cast(args: Json): Promise<Json> {
-  const { client } = requireClient()
+  requireClient()
   const timings: Record<string, number> = {}
   const attestation = args.attestation as InputAttestation
   const castArguments: CastArguments = {
@@ -672,7 +731,12 @@ async function cast(args: Json): Promise<Json> {
   sendMode.wait = 'accepted'
   const checkpointsBefore = checkpointsDone
   try {
-    const sent = await timed('cast_total', timings, () => client.cast(castArguments))
+    // Sent from an account of its own (the slot key authorizes the cast; the account only sends), paid with a ticket whose credential is
+    // the staging pass the server accepted for this ballot (its tag, kept in the attestation `stage` returned).
+    const tag = (attestation as InputAttestation & { stagingTag?: string }).stagingTag
+    if (!tag) throw new Error('The saved attestation carries no staging pass tag: stage the ballot again.')
+    const sender = await transactionClient(undefined, () => ({ kind: 'cast', e3Id: BigInt(args.e3Id), tag }))
+    const sent = await timed('cast_total', timings, () => sender.cast(castArguments))
     // False would mean the transaction reached the node without the host saving it first (the host warns).
     return { ...sent, checkpointed: checkpointsDone > checkpointsBefore, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
   } finally {
@@ -715,6 +779,9 @@ async function confirm(args: Json): Promise<Json> {
 /** A real, cheap private transaction (an empty call batch, fee paid by the network's fee payer): proves the engine and native proving work end to end. */
 async function emptyTransaction(args: Json): Promise<Json> {
   const { session } = requireClient()
+  if (session.feeSetup.kind === 'fpc') {
+    throw new Error("The test transaction is only available where Aztec's SponsoredFPC pays (the testnet): our fee payer sponsors only registrations and ballots.")
+  }
   const { BatchCall } = await import('@aztec-labs/aztec.js/contracts')
   const timings: Record<string, number> = {}
   // The diagnostic action of the app (`checkpoint`): the transaction is handed to the host before it is sent and the call returns once the
@@ -808,6 +875,7 @@ const commands: Record<string, (args: Json) => Promise<Json>> = {
   roundLogs,
   checkRules,
   connect,
+  newAccount,
   zkpassportRequirements,
   baseVkHashes,
   roundOnChain,

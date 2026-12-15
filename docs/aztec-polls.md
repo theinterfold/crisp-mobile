@@ -83,8 +83,10 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 - The ZKPassport SDK deletes the IndexedDB database `keyval-store` once per origin; bb.js keeps the worker's Grumpkin
   SRS in it. The page marks the SDK's migration as done (`keepBbCache`), because the delete blocks on the worker's open
   connection and hangs the SDK's verification, or races the worker's open.
-- The Aztec account keys (`secret`, `salt`, `signingKey`) and one EVM slot key per poll are in the OS
-  keystore (`flutter_secure_storage`). The engine receives the account keys at start.
+- The keys of the phone's READER account (`secret`, `salt`, `signingKey`, which simulates views and sends nothing) and one EVM slot key
+  per poll are in the OS keystore (`flutter_secure_storage`). The engine receives the account keys at start. Every sponsored transaction
+  is sent from a fresh account of its own (`docs/aztec-fees.md`); a registration keeps its account's keys with its saved ZKPassport proof,
+  in the keystore, until it is done.
 - Ethereum reads (board, Interfold, program, IPFS metadata) run in the page with viem. The list shows
   every poll of the board and every round the CRISP server knows (`state/all`), newest first, six at a
   time.
