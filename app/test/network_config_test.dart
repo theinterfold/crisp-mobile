@@ -11,7 +11,7 @@ void main() {
     'MAINNET_BOARD': '0x1111111111111111111111111111111111111111',
     'MAINNET_SERVER_URL': 'https://crisp.example.org/aztec',
     'MAINNET_ZKPASSPORT_DOMAIN': 'poll.theinterfold.com',
-    'MAINNET_FEE_FPC': '0x1bf1c7602fae4741b4013b97e4fd742afdedcff882f8f9b877c143ea08bbe76c',
+    'MAINNET_FEE_FPC': '0x23e66d96c5505dfecf1cb8f61414c9a6446c6d737a686a88d8734199f77f14da',
   };
 
   test('testnet is the default and keeps the values the app always had', () {

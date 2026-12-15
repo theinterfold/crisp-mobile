@@ -8,7 +8,8 @@
 //   (`ticketUrl` = `{server}/voting/remote-input/fee-ticket`) signs for the throwaway account that sends the transaction, after checking
 //   the credential of the request: the ZKPassport proof of a registration, the accepted staging pass of a cast. The engine never signs.
 // - One ticket per transaction, asked for that transaction's account only (a fresh account per sponsored transaction, see worker.ts).
-// - The transactions declare the gas the FPC's policy admits (`get_policy`, read at connect), teardown 0.
+// - The ticket is asked for BEFORE the transaction is built: it is signed over the gas limits (`maxL2Gas`, `maxDaGas`) the transaction must
+//   declare, and the same ticket pays the simulation and the send. Teardown gas is 0; the fee bids are the policy's (`get_policy`, read at connect).
 //
 // The contract artifact is `crisp-fpc.json` (`pnpm fpc-artifact <out>` in the crisp repo's extensions/aztec/sdk). It is imported
 // statically: the engine loads every module when it connects, because a chunk fetched later fails once the page's server is gone.
@@ -40,7 +41,8 @@ export type TicketRequest =
   | { kind: 'register'; e3Id: bigint; /** The registration proof capsule, 32-byte big-endian fields, `0x` hex. */ proof: string }
   | { kind: 'cast'; e3Id: bigint; /** The tag (last public input) of the staging pass the server accepted for this ballot. */ tag: string }
 
-type Ticket = { ticketId: string; expiresAt: string; signature: string }
+/** What the server signed: the ticket, its expiry and the gas limits the transaction must declare (the contract checks them). Decimal strings. */
+export type Ticket = { ticketId: string; expiresAt: string; maxL2Gas: string; maxDaGas: string; signature: string }
 
 /** The server refused to sponsor a transaction: a credential it does not accept (403), a limit or the budget (429), or it has no fee payer (503). */
 export class FeeRefusedError extends Error {
@@ -78,64 +80,55 @@ export async function requestFeeTicket(ticketUrl: string, account: AztecAddress,
     throw new FeeRefusedError(response.status, detail)
   }
   const ticket = (await response.json()) as Ticket
-  if (!/^0x[0-9a-fA-F]{128}$/.test(ticket.signature) || !/^\d+$/.test(ticket.ticketId) || !/^\d+$/.test(ticket.expiresAt)) {
+  if (!/^0x[0-9a-fA-F]{128}$/.test(ticket.signature) || !/^\d+$/.test(ticket.ticketId) || !/^\d+$/.test(ticket.expiresAt) || !/^\d+$/.test(ticket.maxL2Gas) || !/^\d+$/.test(ticket.maxDaGas)) {
     throw new Error('The fee service answered a malformed ticket.')
   }
   return ticket
 }
 
-/** `sponsor(ticket_id: Field, expires_at: u64, signature: [u8; 64])` of `CrispFpc`. */
-const SPONSOR_SIGNATURE = 'sponsor(Field,u64,[u8;64])'
+/** `sponsor(ticket_id: Field, expires_at: u64, max_l2_gas: u32, max_da_gas: u32, signature: [u8; 64])` of `CrispFpc`. */
+const SPONSOR_SIGNATURE = 'sponsor(Field,u64,u32,u32,[u8;64])'
 
 /**
- * Pays through a `CrispFpc` with one ticket. `getTicket` is asked once, when the wallet first builds the payment, and its answer
- * serves every later build of this payment method (the simulation, the send): make one per transaction.
+ * Pays through a `CrispFpc` with `ticket`. The same payment method serves every build of the payment (the simulation, the send), so one
+ * ticket pays one transaction.
  */
-export async function ticketPaymentMethod(fpc: AztecAddress, getTicket: () => Promise<Ticket>): Promise<FeePaymentMethod> {
+export async function ticketPaymentMethod(fpc: AztecAddress, ticket: Ticket): Promise<FeePaymentMethod> {
   const selector = await FunctionSelector.fromSignature(SPONSOR_SIGNATURE)
-  let ticket: Promise<Ticket> | undefined
+  const hex = ticket.signature.replace(/^0x/, '')
+  const bytes = Array.from({ length: 64 }, (_, i) => new Fr(BigInt(`0x${hex.slice(2 * i, 2 * i + 2)}`)))
+  const args = [new Fr(BigInt(ticket.ticketId)), new Fr(BigInt(ticket.expiresAt)), new Fr(BigInt(ticket.maxL2Gas)), new Fr(BigInt(ticket.maxDaGas)), ...bytes]
   return {
     getAsset: () => Promise.reject(new Error('CrispFpc pays in Fee Juice and takes no asset')),
     getFeePayer: () => Promise.resolve(fpc),
     getGasSettings: () => undefined,
-    async getExecutionPayload(): Promise<ExecutionPayload> {
-      ticket ??= getTicket()
-      const { ticketId, expiresAt, signature } = await ticket
-      const hex = signature.replace(/^0x/, '')
-      const bytes = Array.from({ length: 64 }, (_, i) => new Fr(BigInt(`0x${hex.slice(2 * i, 2 * i + 2)}`)))
-      return new ExecutionPayload(
-        [
-          FunctionCall.from({
-            name: 'sponsor',
-            to: fpc,
-            selector,
-            type: FunctionType.PRIVATE,
-            hideMsgSender: false,
-            isStatic: false,
-            args: [new Fr(BigInt(ticketId)), new Fr(BigInt(expiresAt)), ...bytes],
-          }),
-        ],
-        [],
-        [],
-        [],
-        fpc,
-      )
-    },
+    getExecutionPayload: () =>
+      Promise.resolve(
+        new ExecutionPayload(
+          [FunctionCall.from({ name: 'sponsor', to: fpc, selector, type: FunctionType.PRIVATE, hideMsgSender: false, isStatic: false, args })],
+          [],
+          [],
+          [],
+          fpc,
+        ),
+      ),
   }
 }
 
-/** What the FPC's policy lets a transaction declare: the apps declare exactly this (`get_policy` of `CrispFpc`). */
-export type FpcGas = { gasLimits: Gas; teardownGasLimits: Gas; maxFeesPerGas: GasFees; maxPriorityFeesPerGas: GasFees }
+/**
+ * What the FPC's policy fixes for the apps (`get_policy` of `CrispFpc`): the fee bids every transaction declares, and the caps a ticket's
+ * gas limits may not exceed. The gas limits themselves are the ticket's (`feeForTransaction`); teardown is always 0.
+ */
+export type FpcPolicy = { caps: { maxL2Gas: bigint; maxDaGas: bigint }; maxFeesPerGas: GasFees; maxPriorityFeesPerGas: GasFees }
 
 type PolicyResult = Record<'max_l2_gas' | 'max_da_gas' | 'max_fee_per_l2_gas' | 'max_fee_per_da_gas', bigint | number | { toBigInt(): bigint }>
 
 const big = (value: PolicyResult[keyof PolicyResult]): bigint => (typeof value === 'object' ? value.toBigInt() : BigInt(value))
 
-/** The gas settings the policy admits: its caps as limits and fee bids, no priority fee, teardown 0 (the contract requires it). */
-export function gasFromPolicy(policy: PolicyResult): FpcGas {
+/** The policy's fee caps as the bids, no priority fee; its gas caps bound the tickets. */
+export function readPolicy(policy: PolicyResult): FpcPolicy {
   return {
-    gasLimits: new Gas(Number(big(policy.max_da_gas)), Number(big(policy.max_l2_gas))),
-    teardownGasLimits: new Gas(0, 0),
+    caps: { maxL2Gas: big(policy.max_l2_gas), maxDaGas: big(policy.max_da_gas) },
     maxFeesPerGas: new GasFees(big(policy.max_fee_per_da_gas), big(policy.max_fee_per_l2_gas)),
     maxPriorityFeesPerGas: new GasFees(0, 0),
   }
@@ -144,11 +137,11 @@ export function gasFromPolicy(policy: PolicyResult): FpcGas {
 /** The network's fee arrangement for a session: how to build the payment of one transaction. */
 export type FeeSetup =
   | { kind: 'sponsored'; paymentMethod: SponsoredFeePaymentMethod }
-  | { kind: 'fpc'; fpc: AztecAddress; gas: FpcGas; ticketUrl: string }
+  | { kind: 'fpc'; fpc: AztecAddress; policy: FpcPolicy; ticketUrl: string }
 
 /**
  * Registers the fee payer with the wallet and, for a `CrispFpc`, reads its policy (a utility simulation from `reader`) so the
- * transactions declare the gas the policy allows and follow it when the admin changes it.
+ * transactions declare its fee bids and refuse tickets above its gas caps, and follow it when the admin changes it.
  */
 export async function connectFee(wallet: EmbeddedWallet, node: AztecNode, reader: AztecAddress, config: FeeConfig): Promise<FeeSetup> {
   if (!config.fpc) {
@@ -165,7 +158,7 @@ export async function connectFee(wallet: EmbeddedWallet, node: AztecNode, reader
   if (!instance) throw new Error(`No fee payer is deployed at ${config.fpc} on this network.`)
   await wallet.registerContract(instance, artifact)
   const { result } = await Contract.at(fpc, artifact, wallet).methods.get_policy().simulate({ from: reader })
-  return { kind: 'fpc', fpc, gas: gasFromPolicy(result as PolicyResult), ticketUrl: config.ticketUrl }
+  return { kind: 'fpc', fpc, policy: readPolicy(result as PolicyResult), ticketUrl: config.ticketUrl }
 }
 
 /** The session-level `fee` of a setup. With an FPC it is a guard: a transaction needs a ticket for its own request (`feeForTransaction`). */
@@ -174,15 +167,30 @@ export function sessionFee(setup: FeeSetup): AztecSession['fee'] {
   const refuse = () => Promise.reject(new Error('A sponsored transaction needs a fee ticket for its own request: send it from its own account.'))
   const guard: FeePaymentMethod = { getAsset: refuse, getFeePayer: refuse, getGasSettings: () => undefined, getExecutionPayload: refuse }
   // The SDK types a payment method as the SponsoredFeePaymentMethod up to 0.29; from 0.30 on as any FeePaymentMethod.
-  return { paymentMethod: guard as never, gasSettings: setup.gas } as never
+  return { paymentMethod: guard as never } as never
 }
 
 /**
  * The `fee` of ONE transaction sent from `account`. With an FPC the ticket is asked of the CRISP server for `request` and `account`
- * only, when the wallet first builds the payment, and serves that transaction's simulation and send alike.
+ * only, BEFORE the transaction is built: the ticket carries the gas limits the transaction must declare (it is signed over them), and
+ * the same ticket pays the simulation and the send. Teardown gas is 0; the fee bids are the policy's.
  */
-export async function feeForTransaction(setup: FeeSetup, account: AztecAddress, request: () => TicketRequest): Promise<AztecSession['fee']> {
+export async function feeForTransaction(setup: FeeSetup, account: AztecAddress, request: TicketRequest): Promise<AztecSession['fee']> {
   if (setup.kind === 'sponsored') return { paymentMethod: setup.paymentMethod }
-  const paymentMethod = await ticketPaymentMethod(setup.fpc, () => requestFeeTicket(setup.ticketUrl, account, request()))
-  return { paymentMethod: paymentMethod as never, gasSettings: setup.gas } as never
+  const ticket = await requestFeeTicket(setup.ticketUrl, account, request)
+  const maxL2Gas = BigInt(ticket.maxL2Gas)
+  const maxDaGas = BigInt(ticket.maxDaGas)
+  if (maxL2Gas > setup.policy.caps.maxL2Gas || maxDaGas > setup.policy.caps.maxDaGas) {
+    throw new Error('The fee service issued a ticket above the fee payer\'s policy: it would be refused on chain.')
+  }
+  const paymentMethod = await ticketPaymentMethod(setup.fpc, ticket)
+  return {
+    paymentMethod: paymentMethod as never,
+    gasSettings: {
+      gasLimits: new Gas(Number(maxDaGas), Number(maxL2Gas)),
+      teardownGasLimits: new Gas(0, 0),
+      maxFeesPerGas: setup.policy.maxFeesPerGas,
+      maxPriorityFeesPerGas: setup.policy.maxPriorityFeesPerGas,
+    },
+  } as never
 }

@@ -569,16 +569,23 @@ async function newAccount(): Promise<Json> {
 }
 
 /**
- * The poll contract as ONE sponsored transaction sends it: from `keys`' account (a fresh one when none are given) and paying with one
- * ticket the CRISP server issues for `request` and that account only, asked when the wallet first builds the payment (the simulation and
- * the send share it). The ticket never comes from, or links to, the reader account or an earlier transaction.
+ * The poll contract as ONE sponsored transaction sends it: from `keys`' account (a fresh one when none are given), and `pay`, which asks the
+ * CRISP server for the transaction's ticket (for the request and that account only) and arms the client with it. Call `pay` once, when the
+ * credential exists and BEFORE the transaction is built: the ticket fixes the gas limits the transaction declares, and the same ticket
+ * pays its simulation and its send. The ticket never comes from, or links to, the reader account or an earlier transaction.
  */
-async function transactionClient(keys: AccountKeys | undefined, request: () => TicketRequest): Promise<DeployedCrispAztec> {
+async function transactionClient(keys: AccountKeys | undefined): Promise<{ client: DeployedCrispAztec; pay: (request: TicketRequest) => Promise<void> }> {
   const { client, session } = requireClient()
   const { Fq, Fr } = await import('@aztec-labs/foundation/curves/bn254')
   const account = await openAccount(session, keys ?? { secret: Fr.random().toString(), salt: Fr.random().toString(), signingKey: Fq.random().toString() })
-  const fee = await session.feeMod.feeForTransaction(session.feeSetup, account.address, request)
-  return client.withSession({ ...session, address: account.address, fee } as never)
+  // The client keeps this session object: `pay` sets its `fee` before anything is sent (until then it is the setup's guard).
+  const sender = { ...session, address: account.address, fee: session.feeMod.sessionFee(session.feeSetup) }
+  return {
+    client: client.withSession(sender as never),
+    pay: async (request) => {
+      sender.fee = await session.feeMod.feeForTransaction(session.feeSetup, account.address, request)
+    },
+  }
 }
 
 async function register(args: Json): Promise<Json> {
@@ -588,10 +595,9 @@ async function register(args: Json): Promise<Json> {
   progress('preparing', 'Preparing the registration')
   const release = await acquireTx('your registration', args.actionId)
   try {
-    let capsule: string | undefined
-    const sender = await transactionClient(args.account as AccountKeys, () => ({ kind: 'register', e3Id: BigInt(args.e3Id), proof: capsule! }))
+    const { client: sender, pay } = await transactionClient(args.account as AccountKeys)
     const sent = await timed('register_total', timings, () =>
-      sender.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof, onCapsule: (hex) => (capsule = hex) }),
+      sender.register({ e3Id: BigInt(args.e3Id), slot: args.slot, proof: args.proof, onCapsule: (proof) => pay({ kind: 'register', e3Id: BigInt(args.e3Id), proof }) }),
     )
     return { ...sent, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }
   } finally {
@@ -735,7 +741,8 @@ async function cast(args: Json): Promise<Json> {
     // the staging pass the server accepted for this ballot (its tag, kept in the attestation `stage` returned).
     const tag = (attestation as InputAttestation & { stagingTag?: string }).stagingTag
     if (!tag) throw new Error('The saved attestation carries no staging pass tag: stage the ballot again.')
-    const sender = await transactionClient(undefined, () => ({ kind: 'cast', e3Id: BigInt(args.e3Id), tag }))
+    const { client: sender, pay } = await transactionClient(undefined)
+    await pay({ kind: 'cast', e3Id: BigInt(args.e3Id), tag })
     const sent = await timed('cast_total', timings, () => sender.cast(castArguments))
     // False would mean the transaction reached the node without the host saving it first (the host warns).
     return { ...sent, checkpointed: checkpointsDone > checkpointsBefore, timings, pxe: { ...pxeTimings }, bbCalls: JSON.parse(JSON.stringify(bbCalls)) }

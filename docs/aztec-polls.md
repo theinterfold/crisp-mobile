@@ -164,7 +164,7 @@ The staging counter is used before staging, as in the web app.
 
 ## Mask
 
-A mask is an empty (all-zero) encrypted ballot added to a registered slot. The poll screen offers two, as the web app does, while
+A mask is an empty (all-zero) encrypted ballot added to a registered slot. (Fee sponsoring puts a trust assumption on masking: IP addresses can link ticket requests; see `aztec-fees.md`, "Privacy: a trust assumption".) The poll screen offers two, as the web app does, while
 the poll is open: "Mask a random voter" (a uniformly random registered slot, the phone's own included) and "Mask my own ballot". `CastSession`
 runs the same path as a vote (`submitBallot` with `ballot: { kind: 'mask' }` on the web) with these differences:
 
