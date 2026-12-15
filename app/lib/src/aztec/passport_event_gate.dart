@@ -23,6 +23,13 @@ class PassportEventGate {
     return event['requestId'] == _requestId ? [event] : const [];
   }
 
+  /// Forgets the request id and everything held: a session that runs again (the engine restarted and the run is retried) starts clean, so
+  /// events of its earlier request are not taken for the new one's.
+  void reset() {
+    _requestId = null;
+    _early.clear();
+  }
+
   /// The request id is known: returns the buffered events of this request, in order, and drops the others.
   List<Map<String, dynamic>> bind(String requestId) {
     _requestId = requestId;
