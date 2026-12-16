@@ -5,6 +5,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.theinterfold.crisp.action.*</string>
+		<string>com.theinterfold.crisp.action.run</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>

@@ -17,6 +17,14 @@ final class BackgroundWork: NSObject {
 
   /// The wildcard of `BGTaskSchedulerPermittedIdentifiers` in Info.plist. Each task is submitted as this prefix plus a UUID.
   private static let taskPrefix = "com.theinterfold.crisp.action."
+  /// The exact identifier, also in Info.plist, for systems that refuse to register the wildcard (iOS 27.0.1 does: `register` returns
+  /// false for `taskPrefix + "*"`). Only one action runs at a time, so one fixed identifier is enough there.
+  private static let exactIdentifier = "com.theinterfold.crisp.action.run"
+
+  /// How continued processing tasks are named here, or nil when no launch handler could be registered. Submitting a request without one
+  /// is not an error the caller can catch: `BGTaskScheduler` raises an Objective-C exception and the app terminates.
+  private enum Naming { case wildcard, exact }
+  private var naming: Naming?
 
   private var channel: FlutterMethodChannel?
   private var title = ""
@@ -32,11 +40,22 @@ final class BackgroundWork: NSObject {
   /// Registers the launch handler. Must run before the app finishes launching (`didFinishLaunchingWithOptions`).
   func registerLaunchHandler() {
     guard #available(iOS 26.0, *) else { return }
-    let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.taskPrefix + "*", using: nil) { [weak self] task in
+    let handler: (BGTask) -> Void = { [weak self] task in
       guard let task = task as? BGContinuedProcessingTask else { return }
       DispatchQueue.main.async { self?.continuedTaskStarted(task) }
     }
-    NSLog("[bg] continued processing launch handler registered: %@", registered ? "yes" : "no (identifier missing from Info.plist?)")
+    if BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.taskPrefix + "*", using: nil, launchHandler: handler) {
+      naming = .wildcard
+    } else if BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.exactIdentifier, using: nil, launchHandler: handler) {
+      naming = .exact
+    }
+    let state: String
+    switch naming {
+    case .wildcard: state = "yes (wildcard)"
+    case .exact: state = "yes (exact identifier; the wildcard was refused)"
+    case nil: state = "no: continued processing is off, the plain background task still runs"
+    }
+    NSLog("[bg] continued processing launch handler registered: %@", state)
   }
 
   func attach(messenger: FlutterBinaryMessenger) {
@@ -96,7 +115,11 @@ final class BackgroundWork: NSObject {
     log("background task \(legacyTask == .invalid ? "refused" : "started"), app state \(UIApplication.shared.applicationState.rawValue)")
 
     if #available(iOS 26.0, *) {
-      let identifier = Self.taskPrefix + UUID().uuidString
+      guard let naming else {
+        log("continued processing is off (no launch handler registered); the plain background task is all there is")
+        return
+      }
+      let identifier = naming == .wildcard ? Self.taskPrefix + UUID().uuidString : Self.exactIdentifier
       let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: text)
       request.strategy = .queue
       do {
