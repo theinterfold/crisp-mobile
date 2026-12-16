@@ -250,7 +250,11 @@ class AztecPolls {
   Future<VoteConfirmation> confirmBallot(BigInt e3Id, String tx) {
     final running = _confirming[tx];
     if (running != null) return running;
-    final follow = _follow(e3Id, tx).whenComplete(() => _confirming.remove(tx));
+    // A block body: `Map.remove` returns the future being completed, and `whenComplete` waits for a future its callback returns, so an expression
+    // body would make this future wait for itself and never complete.
+    final follow = _follow(e3Id, tx).whenComplete(() {
+      _confirming.remove(tx);
+    });
     return _confirming[tx] = follow;
   }
 
@@ -444,11 +448,12 @@ class AztecPolls {
     return state == 'known' || state == 'sent' ? TxResume.follow : TxResume.proveAgain;
   }
 
-  /// The unfinished vote or mask of the poll as a session ready to continue it, or `null` when there is none (or only one whose
-  /// transaction the node already has: confirming those is [resumeConfirmations]).
+  /// The unfinished vote or mask of the poll as a session ready to continue it, or `null` when there is none. One whose transaction the node
+  /// already has (phase `sent`) is included: its session only follows the receipt, and behaves as it did when the ballot was sent, so a
+  /// ballot that lost the race for its slot is made again with the saved option, and any other failure is shown ([CastSession._watch]).
   Future<CastSession?> resumeCast(Poll poll) async {
     final saved = await pending.store.read('${poll.e3Id}');
-    if (saved == null || !saved.isCast || saved.phase == PendingPhase.sent) return null;
+    if (saved == null || !saved.isCast) return null;
     final secret = await pending.readSecrets(saved);
     if (saved.kind == PendingKind.vote) {
       final option = secret?['option'] as int?;
@@ -550,9 +555,10 @@ class AztecPolls {
         // "transaction proven", and it would otherwise block the voter's next vote or mask as an unfinished send.
         await pending.settle(saved);
       } else if (saved.phase == PendingPhase.sent) {
-        // Its receipt is still awaited (a mask no vote followed, say). A transaction only proven, with no terminal record, takes the
-        // recovery of [resumeCast], which asks the node first.
-        following.add(hash);
+        // Its receipt is still awaited, and its session ([resumeCast]) follows it: the session reads the option and the head of the slot
+        // that a failed ballot needs to be made again, which the receipt's bookkeeping removes. A transaction only proven, with no terminal
+        // record, takes the recovery of [resumeCast] too, which asks the node first.
+        following.remove(hash);
       }
     }
     await Future.wait([for (final tx in following) confirmBallot(e3Id, tx)]);
@@ -600,6 +606,11 @@ class VoteConfirmation {
 }
 
 enum RegistrationStep { preparing, waitingForPassport, scanned, provingOnPhone, registering, done, failed }
+
+/// Whether the system's background task of a registration that ended at [end] (`done` or `failed`) ends as done: only a failure ends it as failed.
+/// The task already ended as done when the registration transaction was sent and saved (see [RegistrationSession]), so this decides only a
+/// registration that ends before that.
+bool registrationHoldSucceeded(RegistrationStep end) => end != RegistrationStep.failed;
 
 /// Registers the phone's slot for a poll: a ZKPassport request bound to the phone's Aztec account, then the `register` transaction on Aztec.
 ///
@@ -659,8 +670,10 @@ class RegistrationSession extends ChangeNotifier {
   /// another one (a session this one replaced, or that replaced it) is not this session's, and events before `passport.start` answers are held.
   final _passportGate = PassportEventGate();
 
-  /// Held from the start to the outcome of the registration transaction (done, failed or cancelled), not to the end of [run]: [run] returns
-  /// once the ZKPassport app is open, and the proof and the transaction come later.
+  /// Held from the start to the moment the registration transaction is sent and saved (or the registration fails or is cancelled first), not
+  /// to the end of [run]: [run] returns once the ZKPassport app is open, and the proof and the transaction come later. The wait for the
+  /// receipt is not held: the page follows it while the app runs, and a reopened poll resumes the saved registration, which follows it again
+  /// (and, if Aztec did not include it, registers again with the saved proof).
   late final _hold = ActionHold(title: 'Registering to vote', stepCount: RegistrationStep.done.index + 1);
 
   String get _pendingKey => '${poll.e3Id}';
@@ -674,7 +687,7 @@ class RegistrationSession extends ChangeNotifier {
     if (active) {
       _hold.step(next.index, text);
     } else {
-      unawaited(_hold.release(success: next == RegistrationStep.done));
+      unawaited(_hold.release(success: registrationHoldSucceeded(next)));
     }
     notifyListeners();
   }
@@ -984,6 +997,8 @@ class RegistrationSession extends ChangeNotifier {
   /// Waits for the receipt of a registration transaction the node accepted.
   Future<void> _confirm(String hash) async {
     txHash = hash;
+    // The transaction is sent and saved: the background task did its job and ends as done, whatever the receipt says.
+    await _hold.release();
     final result = await _polls.awaitReceipt(hash);
     if (result.outcome == VoteOutcome.included) {
       await _registered(hash);
@@ -1164,8 +1179,12 @@ class CastSession extends ChangeNotifier {
     ].join('\n');
   }
 
-  /// Held from the start of the vote to the receipt of its transaction (or its failure, or the panel closing): the screen stays on, and the
-  /// platform is asked to keep the app running in the background and shows the steps (see [ActionHold]).
+  /// Held from the start of the vote to the moment its transaction is sent and saved (or it fails, or the panel closes first): the screen
+  /// stays on, and the platform is asked to keep the app running in the background and shows the steps (see [ActionHold]). The wait for
+  /// the receipt is not held: the heavy work is done, and [_watch] follows it while the app runs. If the system stops the app first, the
+  /// saved `sent` action is resumed as a session when the poll is opened again ([AztecPolls.resumeCast]), and that session does what
+  /// [_watch] does: a ballot that lost the race for its slot is made again (it takes the hold again for that attempt), and any other
+  /// failure is shown.
   late final _hold = ActionHold(title: isMask ? 'Adding a mask' : 'Casting your vote', stepCount: CastStep.values.length);
 
   String get _pendingKey => '${poll.e3Id}';
@@ -1644,7 +1663,8 @@ class CastSession extends ChangeNotifier {
     startedAt.putIfAbsent(CastStep.done, () => stopwatch.elapsed);
     step = CastStep.done;
     detail = isMask ? 'The Aztec node accepted your mask' : 'The Aztec node accepted your ballot';
-    _hold.step(CastStep.done.index, detail);
+    // Sent and saved: the background task did its job and ends as done, whatever the receipt says.
+    await _hold.release();
     notifyListeners();
     unawaited(_watch(hash));
   }
@@ -1666,6 +1686,8 @@ class CastSession extends ChangeNotifier {
   /// Whether the slot's head is no longer the parent the failed ballot named. A failed read says nothing, so it is "no".
   Future<bool> _headMoved() async {
     try {
+      // A session resumed after the app was stopped has not connected the engine yet: the slot head is read through the wallet's node.
+      await _polls.connect();
       final head = (await _slotHead())?['head'] as Map<String, dynamic>?;
       final now = head == null ? 0 : (head['index'] as num).toInt() + 1;
       return now != _sentParent;
@@ -1731,7 +1753,6 @@ class CastSession extends ChangeNotifier {
       // included, and the poll page follows it again the next time it opens.
       debugPrint('[polls] cast tx $hash: could not record its receipt: $cause');
       error = 'Your ${isMask ? 'mask' : 'ballot'} was sent to Aztec, but this phone could not save what happened to it ($cause). It is not lost: open the poll again to check it.';
-      await _hold.release(success: false);
       if (!_disposed) notifyListeners();
       return;
     }
@@ -1747,6 +1768,12 @@ class CastSession extends ChangeNotifier {
         if (_lostRaces + 1 < lostRaceAttempts) {
           _lostRaces++;
           _polls.engine.trace('cast tx $hash lost the race for its slot (${result.reason}); making the ballot again (attempt ${_lostRaces + 1})');
+          await _hold.acquire('Another input landed on the slot first: making your ballot again');
+          if (_disposed) {
+            // The voter left while the hold was taken: nothing is started, and the hold is given back.
+            await _hold.release();
+            return;
+          }
           _resetForLostRace();
           await _runGuarded();
           return;
@@ -1754,7 +1781,6 @@ class CastSession extends ChangeNotifier {
         giveUp = true;
       }
     }
-    await _hold.release(success: result.outcome == VoteOutcome.included);
     if (result.outcome == VoteOutcome.included) {
       confirmation = CastConfirmation.included;
       blockNumber = result.blockNumber;
