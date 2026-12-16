@@ -11,18 +11,13 @@ import { getAddress, type Address } from 'viem'
 import { mark } from './trace'
 
 /*
- * The deployed `CrispAztec` and ZKPassport registry were built after `@crisp-e3/aztec` 0.29.0 and `@zkpassport/aztec` 0.1.0-beta shipped, and
- * differ from what those packages bundle:
- *   - the registry was upgraded on 2 Dec 2025 (artifact `./zkpassport-registry/ZKPassportRegistry.json`);
- *   - `CrispAztec` verifies registrations with the ZKPassport verifier that binds the chain, whose proof capsule ends with the circuits
- *     version (`registrationCapsule` of `@crisp-e3/aztec/passport` appends it), and its class is the one of `./zkpassport-registry/CrispAztec.json`
- *     (CRISP PR #27, branch fix/aztec-zkpassport-chain-bind, commit 3c0ebae). Its functions have the same selectors as the bundled
- *     artifact's, so the bundled `CrispAztec` client drives it unchanged.
- * Each artifact is registered only when its class is the deployed one, so a later upgrade fails with both class ids instead of a
- * confusing revert. Drop this file when the packages ship the new builds.
+ * The deployed `CrispAztec` is the class `@crisp-e3/aztec` 0.30.0 inlines (CRISP main 12f0f22), but the app still connects with its own
+ * vendored artifact (`./zkpassport-registry/CrispAztec.json`) and checks its class against the instance on the node, so a later redeploy
+ * fails with both class ids instead of a confusing revert. The ZKPassport registry was upgraded on 2 Dec 2025 and `@zkpassport/aztec`
+ * 0.1.0-beta still bundles the previous one, so the upgraded artifact (`./zkpassport-registry/ZKPassportRegistry.json`) is registered too.
+ * The registration proof capsule is the SDK's `registrationCapsule` (it appends the circuits version). Drop the vendored `CrispAztec.json`
+ * once the SDK's inlined artifact is trusted for deployments, and the registry one when `@zkpassport/aztec` ships the upgrade.
  */
-
-type ProofResult = CompressedProofResult & { version?: string }
 
 /** The capsule's fields, each as a 32-byte big-endian word, concatenated. */
 export const capsuleHex = (capsule: Capsule): string => `0x${capsule.data.map((field) => field.toBigInt().toString(16).padStart(64, '0')).join('')}`
@@ -57,7 +52,7 @@ class DeployedCrispAztec extends CrispAztec {
    * words, `0x` hex). It is awaited before the transaction is built: the caller asks for the ticket there, because the ticket fixes the
    * gas limits the transaction declares.
    */
-  override async register(args: { e3Id: bigint; slot: Address; proof: ProofResult; onCapsule?: (capsule: string) => Promise<void> }) {
+  override async register(args: { e3Id: bigint; slot: Address; proof: CompressedProofResult; onCapsule?: (capsule: string) => Promise<void> }) {
     mark('register: read the round')
     const round = await this.getRound(args.e3Id)
     if (!round) throw new Error(`Round ${args.e3Id} is not open on Aztec yet`)
