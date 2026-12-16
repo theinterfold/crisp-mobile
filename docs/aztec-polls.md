@@ -17,7 +17,7 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 
 - `web/` is a Vite project. `scripts/build-web.sh` builds it into `app/assets/web` (about 85 MB, not
   committed). Run the script before `flutter run`, `flutter test` or `flutter build`.
-- The engine is the Aztec stack of the web app: `@aztec-labs/*` 6.0.0, `@crisp-e3/aztec` 0.29.0,
+- The engine is the Aztec stack of the web app: `@aztec-labs/*` 6.0.0, `@crisp-e3/aztec` 0.30.0,
   `@zkpassport/sdk` 0.21.0. The worker routes every `Barretenberg.new` to native code. This covers the
   ClientIVC proofs of the PXE and the staging pass proof. The page has no WASM prover.
 - `crisp_core` exports `bbapi_call(bytes) -> bytes` (the C `bbapi` of the linked Barretenberg). The
@@ -43,9 +43,8 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   the previous artifact. `web/src/register.ts` registers with the artifact of the deployed build
   (`web/src/zkpassport-registry/`, pinned to a zkpassport-packages commit), which
   `registerZKPassportRegistry` accepts only when its class is the registry's current class on the node.
-  The CrispAztec of the board differs from the one `@crisp-e3/aztec` 0.29.0 bundles in its class and in the proof capsule
-  (`vk ‖ proof ‖ public_inputs ‖ circuit_version`), so `register.ts` connects with the vendored artifact of CRISP PR #27
-  and builds that capsule.
+  The CrispAztec of the board is the class `@crisp-e3/aztec` 0.30.0 inlines (the capsule is the SDK's `registrationCapsule`), so `register.ts`
+  still connects with the vendored artifact of CRISP PR #27 and checks the class.
 - iOS invalidates the sockets of a suspended app, and the engine page is served by the app's loopback server (`127.0.0.1:8765`). After a
   long stay in the background the server can be dead, and the first chunk of the engine the page had not loaded yet failed to import
   ("Importing a module script failed.", a TypeError; reproduced on the simulator by closing the server and importing an unloaded chunk). On
