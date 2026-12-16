@@ -72,6 +72,14 @@ flutter build apk --release --target-platform android-arm64 \
   --dart-define=MAINNET_FEE_FPC=0x...                     `# the CrispFpc on Aztec mainnet that pays voters' fees (32-byte address)`
 ```
 
+Optional: `MAINNET_RPC_URL` (development only, see below), `MAINNET_AZTEC_NODE_URL` (default `https://aztec-mainnet.drpc.org`),
+`MAINNET_AZTEC_EXPLORER_URL` (default `https://aztecscan.xyz`), `MAINNET_IPFS_GATEWAY`. The testnet build is
+`flutter build apk --release --target-platform android-arm64` (or add `--dart-define=NETWORK=testnet`). The two builds share the
+package name, so one replaces the other when installed over it. Each network keeps its own records on the phone (poll memory, pending
+actions, slot keys, account keys: the mainnet ones in a `mainnet/` folder and under `mainnet_`-prefixed keystore names; the testnet ones
+are where they always were), so switching builds loses no key or progress and never mixes networks. The Aztec wallet store is already
+separate per chain and rollup.
+
 ### A second testnet deployment (for example secure-8192)
 
 `TESTNET_BOARD`, `TESTNET_SERVER_URL` and `TESTNET_PARAM_SET` point a testnet build at another deployment on the same testnet. Only those
@@ -79,7 +87,7 @@ three change; everything else stays the testnet's, so the other deployment must 
 Aztec testnet**, the **same ZKPassport domain** (`poll-testnet.theinterfold.com`, the one its `CrispAztec` was deployed with) and a
 **`CrispAztec` of the class the vendored artifact** `web/src/zkpassport-registry/CrispAztec.json` has (the app refuses any other). Its CRISP
 server must list the deployment's board, program, Interfold, ciphernode registry and fee token in `INDEX_CONTRACTS`. `TESTNET_BOARD` is an
-Ethereum address, all lower case or with a correct EIP-55 checksum; `TESTNET_SERVER_URL` an `https` URL without spaces, credentials, query or
+Ethereum address, all lower case or with a correct EIP-55 checksum (all upper case is refused); `TESTNET_SERVER_URL` an `https` URL without spaces, credentials, query or
 fragment (trailing slashes are dropped); `TESTNET_PARAM_SET` one of the sets the app has circuits for (3 or 4). A malformed value stops the
 app at launch with a screen naming it. A secure-8192 testnet build:
 
@@ -95,15 +103,7 @@ flutter build apk --release --target-platform android-arm64 \
 The app refuses a poll whose set is not the build's, naming both. Both testnet builds keep their records in the same place on the phone
 (the testnet namespace is the empty one), so two testnet deployments **share one data namespace**: poll memory, pending actions, slot keys
 and account keys of one build are visible to the other. Poll ids are per Interfold E3, so they do not collide, but do not run two
-deployments side by side on one phone for real use; use a separate device or clear the app's data when switching.
-
-Optional: `MAINNET_RPC_URL` (development only, see below), `MAINNET_AZTEC_NODE_URL` (default `https://aztec-mainnet.drpc.org`),
-`MAINNET_AZTEC_EXPLORER_URL` (default `https://aztecscan.xyz`), `MAINNET_IPFS_GATEWAY`. The testnet build is
-`flutter build apk --release --target-platform android-arm64` (or add `--dart-define=NETWORK=testnet`). The two builds share the
-package name, so one replaces the other when installed over it. Each network keeps its own records on the phone (poll memory, pending
-actions, slot keys, account keys: the mainnet ones in a `mainnet/` folder and under `mainnet_`-prefixed keystore names; the testnet ones
-are where they always were), so switching builds loses no key or progress and never mixes networks. The Aztec wallet store is already
-separate per chain and rollup.
+deployments side by side on one phone for real use.
 
 ### Ethereum reads
 

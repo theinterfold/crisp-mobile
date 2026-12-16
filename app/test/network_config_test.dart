@@ -84,7 +84,7 @@ void main() {
     expect(onlyParamSet.paramSet, 3);
     expect(onlyParamSet.serverUrl, 'https://private-crisp.theinterfold.com/aztec');
     expect(onlyParamSet.board, '0x1564dA6aF49A18F0a8E394150d3f4f370F82b084');
-    // An unchecksummed board is taken in lower case (or upper case), a checksummed one as written.
+    // An unchecksummed board is taken in lower case, a checksummed one as written.
     expect(AztecPollConfig.fromDefines({'NETWORK': 'testnet', 'TESTNET_BOARD': board.toLowerCase()}).board, board.toLowerCase());
     expect(AztecPollConfig.fromDefines(const {'NETWORK': 'testnet', 'TESTNET_BOARD': '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'}).board, '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed');
   });
@@ -112,6 +112,7 @@ void main() {
       {'TESTNET_SERVER_URL': 'https://crisp.example.org/a ztec'},
       {'TESTNET_SERVER_URL': '///'},
       {'TESTNET_BOARD': '0xB80c1240618D180E67C4658A35DEDaE143131b6B'},
+      {'TESTNET_BOARD': '0xB80C1240618D180E67C4658A35DEDAE143131B6B'},
       {'TESTNET_PARAM_SET': '5'},
       {'TESTNET_PARAM_SET': '03'},
       {'TESTNET_PARAM_SET': 'three'},

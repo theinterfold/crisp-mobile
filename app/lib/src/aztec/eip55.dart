@@ -1,10 +1,10 @@
 import 'dart:convert';
 
-/// Whether [address] (`0x` and 40 hex digits) is acceptable as written: all lower case or all upper case (no checksum was meant), or
-/// mixed case with the EIP-55 checksum right. A mixed-case address with a wrong checksum is a typo, so it is refused.
+/// Whether [address] (`0x` and 40 hex digits) is acceptable as written: all lower case (no checksum was meant), or with the
+/// EIP-55 checksum right (what viem requires of any address that is not all lower case). Anything else is a typo, so it is refused.
 bool hasValidEthereumChecksum(String address) {
   final digits = address.substring(2);
-  if (digits == digits.toLowerCase() || digits == digits.toUpperCase()) return true;
+  if (digits == digits.toLowerCase()) return true;
   final hash = _keccak256(ascii.encode(digits.toLowerCase()));
   for (var i = 0; i < 40; i++) {
     final char = digits[i];

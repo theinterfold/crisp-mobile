@@ -185,7 +185,7 @@ class AztecPollConfig {
   /// Why a poll of [pollParamSet] cannot be voted in with this build, or null when it can: a build proves with the circuits of its own set.
   String? paramSetRefusal(int pollParamSet) => pollParamSet == paramSet
       ? null
-      : 'The poll uses BFV parameter set $pollParamSet; this build is configured for set $paramSet (a testnet build takes another with TESTNET_PARAM_SET).';
+      : 'The poll uses BFV parameter set $pollParamSet; this build is configured for set $paramSet${isMainnet ? '' : ' (a testnet build takes another with TESTNET_PARAM_SET)'}.';
 
   /// Whether this network's polls may accept ZKPassport mock (test) documents. Never on mainnet, whose board refuses them.
   final bool allowMockDocuments;
