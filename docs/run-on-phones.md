@@ -51,6 +51,7 @@ One build serves one network, chosen with `--dart-define=NETWORK=testnet|mainnet
 | Polls | the Sepolia board of poll-testnet.theinterfold.com, Aztec testnet | the Ethereum mainnet board of poll.theinterfold.com, Aztec mainnet |
 | BFV parameters | insecure-64 (set 4) | secure-8192 (set 3) |
 | ZKPassport binding | `aztec_testnet` | `aztec` |
+| Deployment overrides | optional `--dart-define`s `TESTNET_BOARD=0x…` (board), `TESTNET_SERVER_URL=https://…` (its CRISP server) and `TESTNET_PARAM_SET=3` (secure-8192; the app refuses polls of any other set than the build's), for a second testnet deployment such as the temporary secure-8192 one; each validated, a malformed one throws at launch | ignored: only `MAINNET_*` count |
 | Fee payer | Aztec's SponsoredFPC, or a CrispFpc when `--dart-define=TESTNET_FEE_FPC=0x…` is passed (optional, 32-byte Aztec address; see [aztec-fees.md](aztec-fees.md)) | the CrispFpc `MAINNET_FEE_FPC`, required |
 | ZKPassport domain | poll-testnet.theinterfold.com | `MAINNET_ZKPASSPORT_DOMAIN` |
 | Test documents | polls may accept them | never: a poll that asks for them cannot be registered for |

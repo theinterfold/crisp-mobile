@@ -59,17 +59,32 @@ class AztecPollConfig {
         siteUrl = _mainnetSite;
 
   /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`. A testnet build may add
-  /// `TESTNET_FEE_FPC` (the CrispFpc instead of the SponsoredFPC). A mainnet build needs `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
+  /// `TESTNET_FEE_FPC` (the CrispFpc instead of the SponsoredFPC), and point at another testnet deployment with `TESTNET_BOARD` (the board),
+  /// `TESTNET_SERVER_URL` (its CRISP server in Aztec mode) and `TESTNET_PARAM_SET` (`3` for a secure-8192 one; a poll of another set is
+  /// refused), each optional and validated. They are testnet only: a mainnet build ignores them. A mainnet build needs `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
   /// `MAINNET_AZTEC_EXPLORER_URL`, `MAINNET_IPFS_GATEWAY`). Throws a [StateError] naming everything that is missing or wrong.
   factory AztecPollConfig.fromDefines(Map<String, String> defines) {
     final network = defines['NETWORK'] ?? 'testnet';
     if (network == 'testnet') {
       final fpc = defines['TESTNET_FEE_FPC'] ?? '';
-      if (fpc.isEmpty) return const AztecPollConfig();
-      if (!_aztecAddress.hasMatch(fpc)) {
-        throw StateError('TESTNET_FEE_FPC is not an Aztec address (0x and 64 hex digits, not zero): "$fpc".');
-      }
-      return AztecPollConfig(feeFpc: fpc.toLowerCase());
+      final board = defines['TESTNET_BOARD'] ?? '';
+      final server = (defines['TESTNET_SERVER_URL'] ?? '').replaceAll(RegExp(r'/+$'), '');
+      final paramSet = defines['TESTNET_PARAM_SET'] ?? '';
+      final wrong = [
+        if (fpc.isNotEmpty && !_aztecAddress.hasMatch(fpc)) 'TESTNET_FEE_FPC is not an Aztec address (0x and 64 hex digits, not zero): "$fpc".',
+        if (board.isNotEmpty && !_ethereumAddress.hasMatch(board)) 'TESTNET_BOARD is not an Ethereum address (0x and 40 hex digits, not zero): "$board".',
+        if (server.isNotEmpty && !_isHttpsOrigin(server)) 'TESTNET_SERVER_URL is not an https URL without credentials, query or fragment: "$server".',
+        if (paramSet.isNotEmpty && paramSet != '3' && paramSet != '4') 'TESTNET_PARAM_SET must be 3 (secure-8192) or 4 (insecure-64): "$paramSet".',
+      ];
+      if (wrong.isNotEmpty) throw StateError(wrong.join('\n'));
+      const defaults = AztecPollConfig();
+      if (fpc.isEmpty && board.isEmpty && server.isEmpty && paramSet.isEmpty) return defaults;
+      return AztecPollConfig(
+        feeFpc: fpc.isEmpty ? null : fpc.toLowerCase(),
+        board: board.isEmpty ? defaults.board : board,
+        serverUrl: server.isEmpty ? defaults.serverUrl : server,
+        paramSet: paramSet.isEmpty ? defaults.paramSet : int.parse(paramSet),
+      );
     }
     if (network != 'mainnet') throw StateError('NETWORK must be testnet or mainnet, not "$network".');
     const required = {
@@ -173,6 +188,13 @@ class AztecPollConfig {
 }
 
 final _aztecAddress = RegExp(r'^0x(?!0{64}$)[0-9a-fA-F]{64}$');
+final _ethereumAddress = RegExp(r'^0x(?!0{40}$)[0-9a-fA-F]{40}$');
+
+/// An `https` URL with a host and nothing a server URL cannot carry: the app appends paths to it.
+bool _isHttpsOrigin(String url) {
+  final uri = Uri.tryParse(url);
+  return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment;
+}
 
 const _testnetSite = 'https://poll-testnet.theinterfold.com';
 const _mainnetSite = 'https://poll.theinterfold.com';
@@ -190,6 +212,9 @@ const kSiteUrl = kIsMainnet ? _mainnetSite : _testnetSite;
 final AztecPollConfig kPollConfig = AztecPollConfig.fromDefines(const {
   'NETWORK': kNetwork,
   'TESTNET_FEE_FPC': String.fromEnvironment('TESTNET_FEE_FPC'),
+  'TESTNET_BOARD': String.fromEnvironment('TESTNET_BOARD'),
+  'TESTNET_SERVER_URL': String.fromEnvironment('TESTNET_SERVER_URL'),
+  'TESTNET_PARAM_SET': String.fromEnvironment('TESTNET_PARAM_SET'),
   'MAINNET_BOARD': String.fromEnvironment('MAINNET_BOARD'),
   'MAINNET_SERVER_URL': String.fromEnvironment('MAINNET_SERVER_URL'),
   'MAINNET_ZKPASSPORT_DOMAIN': String.fromEnvironment('MAINNET_ZKPASSPORT_DOMAIN'),
