@@ -1,7 +1,7 @@
 import { registerZKPassportRegistry, PROOF_CAPSULE_SLOT, fetchOuterVk } from '@zkpassport/aztec'
 import { getProofData } from '@zkpassport/utils'
 import { registrationSubproofs } from '@crisp-e3/aztec'
-import { CrispAztec, assembleProofCapsule, outerPublicInputCount, type CompressedProofResult } from '@crisp-e3/aztec/passport'
+import { CrispAztec, assembleProofCapsule, outerPublicInputCount, type CompressedProofResult, type RoundParams } from '@crisp-e3/aztec/passport'
 import type { AztecSession } from '@crisp-e3/aztec'
 import { loadContractArtifact } from '@aztec-labs/aztec.js/abi'
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses'
@@ -70,6 +70,29 @@ class DeployedCrispAztec extends CrispAztec {
   /** The same contract as sent by another session: each sponsored transaction has an account of its own (`transactionClient` in worker.ts). */
   withSession(session: AztecSession): DeployedCrispAztec {
     return new DeployedCrispAztec(session, this.contract as never, this.interfold)
+  }
+
+  /**
+   * `get_round` of the deployed build. CRISP `12f0f22` renamed the round's `input_limit` to `census_limit` (it now caps the census),
+   * and `@crisp-e3/aztec` 0.29.0's `getRound` still reads `input_limit`, so it threw on `BigInt(undefined)`. Same result shape;
+   * `inputLimit` carries the census limit, which nothing in this engine reads.
+   */
+  override async getRound(e3Id: bigint): Promise<RoundParams | undefined> {
+    if ((await this.logs('RoundOpened', { e3Id })).length === 0) return undefined
+    const round = await this.view<Record<string, unknown>>(this.contract.methods.get_round(this.roundIdFor(e3Id)))
+    const big = (name: string) => BigInt(round[name] as bigint | string | number)
+    return {
+      numOptions: big('num_options'),
+      credits: big('credits'),
+      inputStart: big('input_start'),
+      inputEnd: big('input_end'),
+      inputLimit: big('census_limit' in round ? 'census_limit' : 'input_limit'),
+      scopeHash: big('scope_hash'),
+      minAge: big('min_age'),
+      allowMockDocuments: Boolean(round.allow_mock_documents),
+      nationalityMode: Number(round.nationality_mode),
+      nationalityCommitment: big('nationality_commitment'),
+    }
   }
 
   /**
