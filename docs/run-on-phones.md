@@ -40,6 +40,11 @@ release key is at `~/.config/crisp-mobile/release.jks`. Never commit it or its p
 
 ## Testnet and mainnet builds
 
+After a new `CrispAztec` deploy, swap the vendored artifact `web/src/zkpassport-registry/CrispAztec.json` (see the README beside it:
+the app refuses any other contract class), then register and vote once in the app before announcing. The web layer also overrides
+`getRound` of `@crisp-e3/aztec` 0.29.0 (it reads the renamed `input_limit`, the contract returns `census_limit`); remove the override
+once an SDK release reads `census_limit`.
+
 One build serves one network, chosen with `--dart-define=NETWORK=testnet|mainnet` on `flutter run`, `flutter build` and `flutter test`
 (`app/lib/src/aztec/aztec_config.dart`). Without the define the build is the **testnet** one, which is what the app always was.
 

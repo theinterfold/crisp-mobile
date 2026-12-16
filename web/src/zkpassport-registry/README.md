@@ -11,6 +11,13 @@ artifact (class `0x2980…bb55`) and no release carries this one yet.
 upgrade registration stops with a message naming both classes. Replace the file (and this commit pin) with the artifact of the new
 build, or drop it once `@zkpassport/aztec` ships it.
 
+## Swapping CrispAztec.json after a deploy
+
+The app refuses any contract class but this artifact's, so every new `CrispAztec` deploy needs this file replaced in the same
+rollout: copy the build's `target/crisp_aztec-CrispAztec.json` re-serialised without whitespace (`jq -c .`), update the class and
+commit below, and check `getContractClassFromArtifact(artifact)` equals the instance's `currentContractClassId`. Then register and
+vote once through the app before announcing.
+
 ## CrispAztec.json
 
 The compiled `CrispAztec` of theinterfold/CRISP `main` at commit `12f0f22` (with the audit fixes of PRs #33 and #34),
