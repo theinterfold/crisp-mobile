@@ -300,11 +300,12 @@ asks the platform for background time while an action runs, with the action's st
 | iOS web view | `WKPreferences.inactiveSchedulingPolicy = .none` on the engine's web view (iOS 17+), applied to the web view found in the window and read back; the app trace says what it found | same |
 | Android | Foreground service of type `dataSync` with a progress notification, a partial wake lock and a keep-alive for the engine's WebView (renderer priority, `resumeTimers`) | `android/app/src/main/kotlin/…/BackgroundWork*.kt`, `WebViewKeepAlive.kt` |
 
-The background task (the Live Activity on iOS, the notification on Android) covers the work the app must do while it may be backgrounded:
-proving and sending. It ends as done when the ballot or the registration transaction is sent and saved, not when its receipt arrives:
-waiting for the receipt is only a read, which the poll page does while it is open and which a reopened poll resumes from the saved action.
-A ballot that lost the race for its slot takes a new task for its next attempt. A receipt that says the transaction failed shows in the
-poll page, not in the task.
+The background task (the Live Activity on iOS, the notification on Android) covers the heavy work the app must do while it may be
+backgrounded: proving and sending. It ends as done when the ballot or the registration transaction is sent and saved, not when its
+receipt arrives. The receipt is followed while the app runs. If the system stops the app first, the saved action (state `sent`) is
+resumed when the poll is opened again: the reopened page follows the receipt and does what the live one would have done. A ballot that
+lost the race for its slot is made again with the saved option (it takes a new task for that attempt), and a ballot Aztec did not include
+for another reason shows "not counted, vote again". A receipt that says the transaction failed shows in the poll page, not in the task.
 
 The trace ("Copy timings", or `adb logcat -s flutter` in a `DIAG_ACTION` build) has `bg …` lines from
 the platform, `app paused/resumed` from the lifecycle, the page's `visibilitychange`, `freeze` and

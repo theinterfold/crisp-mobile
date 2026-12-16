@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:app/src/aztec/aztec_config.dart';
 import 'package:app/src/aztec/aztec_polls.dart';
 import 'package:app/src/aztec/aztec_store.dart';
 import 'package:app/src/aztec/engine.dart';
+import 'package:app/src/aztec/poll_models.dart';
 import 'package:app/src/aztec/pending_action.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +23,34 @@ class _MemorySecrets implements PendingSecrets {
   @override
   Future<void> write(String key, Map<String, dynamic> secrets) async => data[key] = jsonDecode(jsonEncode(secrets)) as Map<String, dynamic>;
 }
+
+/// The keystore without the platform: this phone holds the slot key of every poll.
+class _FakeSecrets extends AztecSecrets {
+  @override
+  Future<SlotKey?> slotKey(BigInt e3Id) async => SlotKey(Uint8List(32), '0xslot');
+}
+
+const _pollJson = <String, dynamic>{
+  'boardId': '2',
+  'e3Id': '7',
+  'creator': '0x8837e47c4Bb520ADE83AAB761C3B60679443af1B',
+  'metadata': {
+    'title': 'Test poll',
+    'description': 'A test poll.',
+    'organisation': 'Interfold',
+    'options': ['Yes', 'No'],
+  },
+  'program': '0x3eCFB1F15FB66C524E6c93Da427bD42066FBE9c8',
+  'paramSet': 4,
+  'stage': 'KeyPublished',
+  'opensAt': 1796235628,
+  'closesAt': 1796314828,
+  'committeeKeyCommitment': '0x22f6b992594041c00e3a5a0e2cac9e9ec3aa05e331fab1e72f0ca989b0518eb6',
+  'numOptions': 2,
+  'credits': '1',
+  'rules': {'minAge': 18, 'allowMockDocuments': false, 'nationalityMode': 0, 'countries': <String>[], 'nationalityCommitment': '0'},
+  'rootSubmitted': false,
+};
 
 /// An engine whose commands are answered by [handler]: no WebView.
 class _FakeEngine extends AztecEngine {
@@ -64,7 +94,7 @@ void main() {
     store = PendingActionStore(directory: () async => dir);
     pending = PendingActions(store: store, secrets: secrets);
     memory = PollMemoryStore(directory: () async => dir);
-    polls = AztecPolls(config: const AztecPollConfig(), engine: engine, pending: pending, memory: memory);
+    polls = AztecPolls(config: const AztecPollConfig(), engine: engine, pending: pending, memory: memory, secrets: _FakeSecrets());
   });
 
   tearDown(() => dir.deleteSync(recursive: true));
@@ -268,6 +298,89 @@ void main() {
       expect(await polls.resumeConfirmations(e3Id), 0);
       expect((await store.read('7'))?.id, a.id);
       expect(await pending.readSecrets(a), {'option': 1});
+    });
+  });
+
+  group('a ballot that was sent before the app was stopped is followed to its receipt as a session', () {
+    const hash = '0xaa00bb11cc22';
+    final poll = Poll.fromJson(_pollJson);
+
+    const proof = {'vk': ['0x1'], 'proof': ['0x2'], 'public_inputs': ['0x3']};
+
+    Future<PendingAction> sentVote() async {
+      final a = ballot(phase: PendingPhase.sent, hash: hash)
+        ..parentIndexPlusOne = 0
+        ..attestation = {'encryptedVoteHash': '0xabc'};
+      await pending.save('7', {'option': 1, 'proofs': {'encryption': proof, 'ballot': proof}}, a);
+      await memory.update(e3Id, (m) => m.recordVote(hash, 1, 1));
+      return a;
+    }
+
+    test('following a receipt completes (the follower does not wait for itself)', () async {
+      await sentVote();
+      engine.handler = (cmd, args) => {'state': 'included', 'blockNumber': 12};
+      final result = await polls.confirmBallot(e3Id, hash).timeout(const Duration(seconds: 5));
+      expect((result.outcome, result.blockNumber), (VoteOutcome.included, 12));
+    });
+
+    test('resumeConfirmations leaves it to its session: nothing removes its action before the session reads it', () async {
+      final a = await sentVote();
+      expect(await polls.resumeConfirmations(e3Id), 0);
+      expect((await store.read('7'))?.id, a.id);
+      expect((await pending.readSecrets(a))?['option'], 1);
+      final session = await polls.resumeCast(poll);
+      expect(session, isNotNull);
+      expect(session!.isMask, isFalse);
+      expect(session.option, 1);
+      session.dispose();
+    });
+
+    test('a failed receipt with the slot head moved makes the ballot again with the saved option', () async {
+      await sentVote();
+      final remade = Completer<void>();
+      engine.handler = (cmd, args) {
+        switch (cmd) {
+          case 'confirm':
+            return {'state': 'failed', 'error': 'The transaction reverted'};
+          case 'slotHead':
+            return {'head': {'index': 3, 'encryptedVoteHash': '0xdead'}};
+          default:
+            // The ballot is made again: it starts by reading the round.
+            if (!remade.isCompleted) remade.complete();
+            throw StateError('stop here: $cmd');
+        }
+      };
+      final session = (await polls.resumeCast(poll))!;
+      // The made-again ballot stops at the fake engine's error, which the session shows: nothing else is left running.
+      final stopped = Completer<void>();
+      session.addListener(() {
+        if (session.error != null && !stopped.isCompleted) stopped.complete();
+      });
+      unawaited(session.run());
+      await remade.future.timeout(const Duration(seconds: 10));
+      await stopped.future.timeout(const Duration(seconds: 10));
+      expect(engine.calls, containsAllInOrder(['confirm', 'slotHead', 'roundLogs']));
+      expect(session.error, isNot(contains('not counted')));
+      session.dispose();
+    });
+
+    test('a failed receipt with the slot head where it was is shown as not counted', () async {
+      await sentVote();
+      engine.handler = (cmd, args) => switch (cmd) {
+            'confirm' => {'state': 'failed', 'error': 'The transaction reverted'},
+            'slotHead' => {'head': null},
+            _ => throw StateError('unexpected $cmd'),
+          };
+      final session = (await polls.resumeCast(poll))!;
+      final failed = Completer<void>();
+      session.addListener(() {
+        if (session.confirmation == CastConfirmation.failed && !failed.isCompleted) failed.complete();
+      });
+      unawaited(session.run());
+      await failed.future.timeout(const Duration(seconds: 5));
+      expect(session.error, contains('Your vote was not counted'));
+      expect(engine.calls, isNot(contains('roundLogs')));
+      session.dispose();
     });
   });
 }
