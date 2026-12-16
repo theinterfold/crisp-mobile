@@ -1,3 +1,6 @@
+import 'eip55.dart';
+import 'param_sets.dart';
+
 /// Which network a build serves, chosen at build time with `--dart-define=NETWORK=testnet|mainnet` (default `testnet`).
 enum PollNetwork { testnet, mainnet }
 
@@ -9,7 +12,7 @@ enum PollNetwork { testnet, mainnet }
 /// - [AztecPollConfig.mainnet] is PRODUCTION: Ethereum mainnet and Aztec mainnet, the polls of poll.theinterfold.com. What is not
 ///   deployed yet (the board, the CRISP server, the ZKPassport domain) has no default and is required.
 ///
-/// [kPollConfig] picks one from the build's dart-defines, and throws at launch when a mainnet build lacks a required one.
+/// [kPollConfig] picks one from the build's dart-defines, and throws at launch when a mainnet build lacks a required one or a testnet override is malformed.
 class AztecPollConfig {
   const AztecPollConfig({
     this.network = PollNetwork.testnet,
@@ -58,25 +61,34 @@ class AztecPollConfig {
         allowMockDocuments = false,
         siteUrl = _mainnetSite;
 
-  /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`. A testnet build may add
-  /// `TESTNET_FEE_FPC` (the CrispFpc instead of the SponsoredFPC), and point at another testnet deployment with `TESTNET_BOARD` (the board),
-  /// `TESTNET_SERVER_URL` (its CRISP server in Aztec mode) and `TESTNET_PARAM_SET` (`3` for a secure-8192 one; a poll of another set is
-  /// refused), each optional and validated. They are testnet only: a mainnet build ignores them. A mainnet build needs `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional: `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`,
-  /// `MAINNET_AZTEC_EXPLORER_URL`, `MAINNET_IPFS_GATEWAY`). Throws a [StateError] naming everything that is missing or wrong.
+  /// The configuration a build's dart-defines ask for: `NETWORK` is `testnet` (the default) or `mainnet`.
+  ///
+  /// A testnet build may add `TESTNET_FEE_FPC` (the CrispFpc instead of the SponsoredFPC), and point at another testnet deployment with
+  /// `TESTNET_BOARD` (the board), `TESTNET_SERVER_URL` (its CRISP server in Aztec mode) and `TESTNET_PARAM_SET` (one of
+  /// [BfvParamSets.supported]; a poll of another set is refused). Each is optional and validated, and they are testnet only: a mainnet build
+  /// ignores them. The rest of the testnet stays: the same Interfold, Aztec network, ZKPassport domain and `CrispAztec` class.
+  ///
+  /// A mainnet build needs `MAINNET_BOARD`, `MAINNET_SERVER_URL`, `MAINNET_ZKPASSPORT_DOMAIN` and `MAINNET_FEE_FPC` (optional:
+  /// `MAINNET_RPC_URL`, `MAINNET_AZTEC_NODE_URL`, `MAINNET_AZTEC_EXPLORER_URL`, `MAINNET_IPFS_GATEWAY`).
+  /// Throws a [StateError] naming everything that is missing or wrong.
   factory AztecPollConfig.fromDefines(Map<String, String> defines) {
     final network = defines['NETWORK'] ?? 'testnet';
     if (network == 'testnet') {
       final fpc = defines['TESTNET_FEE_FPC'] ?? '';
       final board = defines['TESTNET_BOARD'] ?? '';
-      final server = (defines['TESTNET_SERVER_URL'] ?? '').replaceAll(RegExp(r'/+$'), '');
+      final rawServer = defines['TESTNET_SERVER_URL'] ?? '';
       final paramSet = defines['TESTNET_PARAM_SET'] ?? '';
       final wrong = [
         if (fpc.isNotEmpty && !_aztecAddress.hasMatch(fpc)) 'TESTNET_FEE_FPC is not an Aztec address (0x and 64 hex digits, not zero): "$fpc".',
         if (board.isNotEmpty && !_ethereumAddress.hasMatch(board)) 'TESTNET_BOARD is not an Ethereum address (0x and 40 hex digits, not zero): "$board".',
-        if (server.isNotEmpty && !_isHttpsOrigin(server)) 'TESTNET_SERVER_URL is not an https URL without credentials, query or fragment: "$server".',
-        if (paramSet.isNotEmpty && paramSet != '3' && paramSet != '4') 'TESTNET_PARAM_SET must be 3 (secure-8192) or 4 (insecure-64): "$paramSet".',
+        if (board.isNotEmpty && _ethereumAddress.hasMatch(board) && !hasValidEthereumChecksum(board))
+          'TESTNET_BOARD has a wrong EIP-55 checksum (write it all lower case, or copy it as checksummed): "$board".',
+        if (rawServer.isNotEmpty && !_isPlainHttpsUrl(rawServer)) 'TESTNET_SERVER_URL is not an https URL without whitespace, credentials, query or fragment: "$rawServer".',
+        if (paramSet.isNotEmpty && !_supportedParamSet(paramSet))
+          'TESTNET_PARAM_SET must be one of ${BfvParamSets.supported.join(', ')}: "$paramSet".',
       ];
       if (wrong.isNotEmpty) throw StateError(wrong.join('\n'));
+      final server = rawServer.replaceAll(RegExp(r'/+$'), '');
       const defaults = AztecPollConfig();
       if (fpc.isEmpty && board.isEmpty && server.isEmpty && paramSet.isEmpty) return defaults;
       return AztecPollConfig(
@@ -166,9 +178,14 @@ class AztecPollConfig {
   /// The link the ZKPassport app opens when the voter is done: it brings this app to the front.
   final String returnLink;
 
-  /// The BFV parameter set of the network's ciphernodes (testnet: insecure, degree 64, id 4; mainnet: secure-8192, id 3): the circuits
-  /// the polls' ballots are proved with.
+  /// The BFV parameter set of the network's ciphernodes: the circuits the polls' ballots are proved with. Mainnet: secure-8192, id 3. Testnet:
+  /// insecure, degree 64, id 4, unless `TESTNET_PARAM_SET` names another deployment's set (3 for secure-8192).
   final int paramSet;
+
+  /// Why a poll of [pollParamSet] cannot be voted in with this build, or null when it can: a build proves with the circuits of its own set.
+  String? paramSetRefusal(int pollParamSet) => pollParamSet == paramSet
+      ? null
+      : 'The poll uses BFV parameter set $pollParamSet; this build is configured for set $paramSet${isMainnet ? '' : ' (a testnet build takes another with TESTNET_PARAM_SET)'}.';
 
   /// Whether this network's polls may accept ZKPassport mock (test) documents. Never on mainnet, whose board refuses them.
   final bool allowMockDocuments;
@@ -190,8 +207,15 @@ class AztecPollConfig {
 final _aztecAddress = RegExp(r'^0x(?!0{64}$)[0-9a-fA-F]{64}$');
 final _ethereumAddress = RegExp(r'^0x(?!0{40}$)[0-9a-fA-F]{40}$');
 
-/// An `https` URL with a host and nothing a server URL cannot carry: the app appends paths to it.
-bool _isHttpsOrigin(String url) {
+bool _supportedParamSet(String value) {
+  final id = int.tryParse(value);
+  return id != null && '$id' == value && BfvParamSets.supported.contains(id);
+}
+
+/// An `https` URL with a host and nothing a server URL cannot carry (whitespace, credentials, a query, a fragment): the app appends paths
+/// to it. A path is allowed, and trailing slashes are dropped after this check, so a value of slashes alone is refused, not unset.
+bool _isPlainHttpsUrl(String url) {
+  if (RegExp(r'\s').hasMatch(url)) return false;
   final uri = Uri.tryParse(url);
   return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty && uri.userInfo.isEmpty && !uri.hasQuery && !uri.hasFragment;
 }
@@ -207,8 +231,8 @@ const kIsMainnet = kNetwork == 'mainnet';
 /// The web app of the build's network, where the long copy (how it works, FAQ) lives.
 const kSiteUrl = kIsMainnet ? _mainnetSite : _testnetSite;
 
-/// The configuration of this build. Reading it first (the app does at launch, [AztecPollConfig.fromDefines]) throws a [StateError]
-/// when a mainnet build lacks a required dart-define.
+/// The configuration of this build. Reading it first (the app does at launch, [AztecPollConfig.fromDefines]) throws a [StateError] when a
+/// mainnet build lacks a required dart-define or a testnet override is malformed.
 final AztecPollConfig kPollConfig = AztecPollConfig.fromDefines(const {
   'NETWORK': kNetwork,
   'TESTNET_FEE_FPC': String.fromEnvironment('TESTNET_FEE_FPC'),

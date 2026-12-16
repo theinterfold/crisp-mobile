@@ -74,6 +74,30 @@ void main() {
     expect(withFpc.board, board);
   });
 
+  test('each testnet override works alone', () {
+    const board = '0xB80c1240618D180E67C4658A35DEDaE143131b6b';
+    final onlyServer = AztecPollConfig.fromDefines(const {'NETWORK': 'testnet', 'TESTNET_SERVER_URL': 'https://crisp.example.org/aztec//'});
+    expect(onlyServer.serverUrl, 'https://crisp.example.org/aztec');
+    expect(onlyServer.board, '0x1564dA6aF49A18F0a8E394150d3f4f370F82b084');
+    expect(onlyServer.paramSet, 4);
+    final onlyParamSet = AztecPollConfig.fromDefines(const {'NETWORK': 'testnet', 'TESTNET_PARAM_SET': '3'});
+    expect(onlyParamSet.paramSet, 3);
+    expect(onlyParamSet.serverUrl, 'https://private-crisp.theinterfold.com/aztec');
+    expect(onlyParamSet.board, '0x1564dA6aF49A18F0a8E394150d3f4f370F82b084');
+    // An unchecksummed board is taken in lower case, a checksummed one as written.
+    expect(AztecPollConfig.fromDefines({'NETWORK': 'testnet', 'TESTNET_BOARD': board.toLowerCase()}).board, board.toLowerCase());
+    expect(AztecPollConfig.fromDefines(const {'NETWORK': 'testnet', 'TESTNET_BOARD': '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'}).board, '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed');
+  });
+
+  test('a poll of another parameter set is refused, naming the build\'s set and TESTNET_PARAM_SET', () {
+    final testnet = AztecPollConfig.fromDefines(const {'NETWORK': 'testnet'});
+    expect(testnet.paramSetRefusal(4), isNull);
+    expect(testnet.paramSetRefusal(3), allOf(contains('set 3'), contains('configured for set 4'), contains('TESTNET_PARAM_SET')));
+    final secure = AztecPollConfig.fromDefines(const {'NETWORK': 'testnet', 'TESTNET_PARAM_SET': '3'});
+    expect(secure.paramSetRefusal(3), isNull);
+    expect(secure.paramSetRefusal(4), allOf(contains('set 4'), contains('configured for set 3')));
+  });
+
   test('a malformed testnet override is refused, naming each one', () {
     for (final bad in [
       {'TESTNET_BOARD': '0x1234'},
@@ -83,7 +107,14 @@ void main() {
       {'TESTNET_SERVER_URL': 'crisp.example.org'},
       {'TESTNET_SERVER_URL': 'https://user:pw@crisp.example.org/aztec'},
       {'TESTNET_SERVER_URL': 'https://crisp.example.org/aztec?x=1'},
+      {'TESTNET_SERVER_URL': 'https://crisp.example.org/aztec '},
+      {'TESTNET_SERVER_URL': ' https://crisp.example.org/aztec'},
+      {'TESTNET_SERVER_URL': 'https://crisp.example.org/a ztec'},
+      {'TESTNET_SERVER_URL': '///'},
+      {'TESTNET_BOARD': '0xB80c1240618D180E67C4658A35DEDaE143131b6B'},
+      {'TESTNET_BOARD': '0xB80C1240618D180E67C4658A35DEDAE143131B6B'},
       {'TESTNET_PARAM_SET': '5'},
+      {'TESTNET_PARAM_SET': '03'},
       {'TESTNET_PARAM_SET': 'three'},
     ]) {
       final key = bad.keys.single;

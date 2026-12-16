@@ -12,7 +12,8 @@ import 'src/ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // A mainnet build without the deployments it needs (see `AztecPollConfig.fromDefines`) stops here, saying what is missing.
+  // A build with a missing or malformed deployment define (a mainnet build without its deployments, a bad testnet override; see
+  // `AztecPollConfig.fromDefines`) stops here, saying what is wrong.
   try {
     kPollConfig;
   } on StateError catch (error) {
