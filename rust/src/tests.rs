@@ -1,4 +1,4 @@
-//! Tests of the native core against what `@crisp-e3/sdk` 0.29.0 produces.
+//! Tests of the native core against what `@crisp-e3/sdk` 0.30.0 produces.
 //!
 //! The expected Merkle and signature values were computed by running the SDK (`generateMerkleProof`,
 //! poseidon-lite, viem's `sign` / `recoverPublicKey`) and are hard-coded here.

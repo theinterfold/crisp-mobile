@@ -44,7 +44,7 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   (`web/src/zkpassport-registry/`, pinned to a zkpassport-packages commit), which
   `registerZKPassportRegistry` accepts only when its class is the registry's current class on the node.
   The CrispAztec of the board is the class `@crisp-e3/aztec` 0.30.0 inlines (the capsule is the SDK's `registrationCapsule`), so `register.ts`
-  still connects with the vendored artifact of CRISP PR #27 and checks the class.
+  still connects with the vendored artifact (CRISP main `12f0f22`) and checks the class.
 - iOS invalidates the sockets of a suspended app, and the engine page is served by the app's loopback server (`127.0.0.1:8765`). After a
   long stay in the background the server can be dead, and the first chunk of the engine the page had not loaded yet failed to import
   ("Importing a module script failed.", a TypeError; reproduced on the simulator by closing the server and importing an unloaded chunk). On

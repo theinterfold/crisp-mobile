@@ -1,6 +1,6 @@
 //! Native CRISP ballot core.
 //!
-//! Builds exactly what the `@crisp-e3/sdk` 0.29.0 TypeScript SDK builds (BFV encryption inputs,
+//! Builds exactly what the `@crisp-e3/sdk` 0.30.0 TypeScript SDK builds (BFV encryption inputs,
 //! Noir witnesses, Barretenberg proofs) so the proofs verify against the same verifiers. The
 //! FRB-facing API is in [`api::crisp`]; everything else is internal.
 
