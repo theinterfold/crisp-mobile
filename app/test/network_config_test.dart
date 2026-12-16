@@ -45,6 +45,74 @@ void main() {
     }
   });
 
+  test('testnet can point at another deployment with TESTNET_BOARD, TESTNET_SERVER_URL and TESTNET_PARAM_SET', () {
+    const board = '0xB80c1240618D180E67C4658A35DEDaE143131b6b';
+    final config = AztecPollConfig.fromDefines(const {
+      'NETWORK': 'testnet',
+      'TESTNET_BOARD': board,
+      'TESTNET_SERVER_URL': 'https://private-crisp.theinterfold.com/aztec-secure/',
+      'TESTNET_PARAM_SET': '3',
+    });
+    expect(config.network, PollNetwork.testnet);
+    expect(config.board, board);
+    expect(config.serverUrl, 'https://private-crisp.theinterfold.com/aztec-secure');
+    expect(config.rpcUrl, 'https://private-crisp.theinterfold.com/aztec-secure/chain/rpc');
+    expect(config.feeTicketUrl, 'https://private-crisp.theinterfold.com/aztec-secure/voting/remote-input/fee-ticket');
+    expect(config.paramSet, 3);
+    // Everything else stays the testnet's.
+    expect(config.chainId, 11155111);
+    expect(config.zkPassportDomain, 'poll-testnet.theinterfold.com');
+    expect(config.allowMockDocuments, isTrue);
+    expect(config.feeFpc, isNull);
+    // Each define is independent, and an empty one is not set.
+    final onlyBoard = AztecPollConfig.fromDefines(const {'NETWORK': 'testnet', 'TESTNET_BOARD': board, 'TESTNET_SERVER_URL': '', 'TESTNET_PARAM_SET': ''});
+    expect(onlyBoard.board, board);
+    expect(onlyBoard.serverUrl, 'https://private-crisp.theinterfold.com/aztec');
+    expect(onlyBoard.paramSet, 4);
+    final withFpc = AztecPollConfig.fromDefines({'NETWORK': 'testnet', 'TESTNET_BOARD': board, 'TESTNET_FEE_FPC': '0x${'ab' * 32}'});
+    expect(withFpc.feeFpc, '0x${'ab' * 32}');
+    expect(withFpc.board, board);
+  });
+
+  test('a malformed testnet override is refused, naming each one', () {
+    for (final bad in [
+      {'TESTNET_BOARD': '0x1234'},
+      {'TESTNET_BOARD': '0x${'0' * 40}'},
+      {'TESTNET_BOARD': '0x${'ab' * 32}'},
+      {'TESTNET_SERVER_URL': 'http://crisp.example.org/aztec'},
+      {'TESTNET_SERVER_URL': 'crisp.example.org'},
+      {'TESTNET_SERVER_URL': 'https://user:pw@crisp.example.org/aztec'},
+      {'TESTNET_SERVER_URL': 'https://crisp.example.org/aztec?x=1'},
+      {'TESTNET_PARAM_SET': '5'},
+      {'TESTNET_PARAM_SET': 'three'},
+    ]) {
+      final key = bad.keys.single;
+      expect(
+        () => AztecPollConfig.fromDefines({'NETWORK': 'testnet', ...bad}),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('$key '))),
+        reason: '$bad',
+      );
+    }
+    expect(
+      () => AztecPollConfig.fromDefines(const {'NETWORK': 'testnet', 'TESTNET_BOARD': 'x', 'TESTNET_PARAM_SET': '9'}),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', allOf(contains('TESTNET_BOARD'), contains('TESTNET_PARAM_SET')))),
+    );
+  });
+
+  test('mainnet ignores the testnet deployment overrides', () {
+    final config = AztecPollConfig.fromDefines({
+      ...mainnetDefines,
+      'TESTNET_BOARD': '0xB80c1240618D180E67C4658A35DEDaE143131b6b',
+      'TESTNET_SERVER_URL': 'https://private-crisp.theinterfold.com/aztec-secure',
+      'TESTNET_PARAM_SET': '4',
+    });
+    expect(config.board, mainnetDefines['MAINNET_BOARD']);
+    expect(config.serverUrl, mainnetDefines['MAINNET_SERVER_URL']);
+    expect(config.paramSet, 3);
+    // Not even a malformed one stops a mainnet build.
+    expect(AztecPollConfig.fromDefines({...mainnetDefines, 'TESTNET_BOARD': 'x'}).board, mainnetDefines['MAINNET_BOARD']);
+  });
+
   test('mainnet ignores TESTNET_FEE_FPC and still requires its own', () {
     expect(
       () => AztecPollConfig.fromDefines({...mainnetDefines, 'MAINNET_FEE_FPC': '', 'TESTNET_FEE_FPC': '0x${'ab' * 32}'}),
