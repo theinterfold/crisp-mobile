@@ -601,6 +601,13 @@ class VoteConfirmation {
 
 enum RegistrationStep { preparing, waitingForPassport, scanned, provingOnPhone, registering, done, failed }
 
+/// Whether the system's background task of a registration that ended at [end] (`done` or `failed`) ends as done: only a failure ends it as failed.
+bool registrationHoldSucceeded(RegistrationStep end) => end != RegistrationStep.failed;
+
+/// Whether the system's background task of a ballot or mask whose receipt came out as [outcome] ends as done. Only a failed transaction is a
+/// failure; one that is still `pending` was sent, which is what the task was for (the page follows the receipt).
+bool castHoldSucceeded(VoteOutcome outcome) => outcome != VoteOutcome.failed;
+
 /// Registers the phone's slot for a poll: a ZKPassport request bound to the phone's Aztec account, then the `register` transaction on Aztec.
 ///
 /// The ZKPassport app opens from the request link and returns to this app; the proof arrives over ZKPassport's encrypted bridge, which
@@ -674,7 +681,7 @@ class RegistrationSession extends ChangeNotifier {
     if (active) {
       _hold.step(next.index, text);
     } else {
-      unawaited(_hold.release(success: next == RegistrationStep.done));
+      unawaited(_hold.release(success: registrationHoldSucceeded(next)));
     }
     notifyListeners();
   }
@@ -1731,7 +1738,8 @@ class CastSession extends ChangeNotifier {
       // included, and the poll page follows it again the next time it opens.
       debugPrint('[polls] cast tx $hash: could not record its receipt: $cause');
       error = 'Your ${isMask ? 'mask' : 'ballot'} was sent to Aztec, but this phone could not save what happened to it ($cause). It is not lost: open the poll again to check it.';
-      await _hold.release(success: false);
+      // The ballot was sent, which is what the task was for: not a failure of the task.
+      await _hold.release();
       if (!_disposed) notifyListeners();
       return;
     }
@@ -1754,7 +1762,7 @@ class CastSession extends ChangeNotifier {
         giveUp = true;
       }
     }
-    await _hold.release(success: result.outcome == VoteOutcome.included);
+    await _hold.release(success: castHoldSucceeded(result.outcome));
     if (result.outcome == VoteOutcome.included) {
       confirmation = CastConfirmation.included;
       blockNumber = result.blockNumber;
