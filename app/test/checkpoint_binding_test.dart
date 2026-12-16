@@ -52,6 +52,19 @@ const _pollJson = <String, dynamic>{
   'rootSubmitted': false,
 };
 
+/// Polls whose engine connection is a flag, not the SRS and the wallet.
+class _ConnectingPolls extends AztecPolls {
+  _ConnectingPolls({required super.config, required super.engine, required super.pending, required super.memory, required super.secrets});
+
+  bool connected = false;
+
+  @override
+  Future<String> connect({void Function(StartStep)? onStep}) async {
+    connected = true;
+    return '0xaccount';
+  }
+}
+
 /// An engine whose commands are answered by [handler]: no WebView.
 class _FakeEngine extends AztecEngine {
   _FakeEngine() : super(const AztecPollConfig());
@@ -85,7 +98,7 @@ void main() {
   late PendingActionStore store;
   late PendingActions pending;
   late PollMemoryStore memory;
-  late AztecPolls polls;
+  late _ConnectingPolls polls;
 
   setUp(() {
     dir = Directory.systemTemp.createTempSync('checkpoint_binding_test');
@@ -94,7 +107,7 @@ void main() {
     store = PendingActionStore(directory: () async => dir);
     pending = PendingActions(store: store, secrets: secrets);
     memory = PollMemoryStore(directory: () async => dir);
-    polls = AztecPolls(config: const AztecPollConfig(), engine: engine, pending: pending, memory: memory, secrets: _FakeSecrets());
+    polls = _ConnectingPolls(config: const AztecPollConfig(), engine: engine, pending: pending, memory: memory, secrets: _FakeSecrets());
   });
 
   tearDown(() => dir.deleteSync(recursive: true));
@@ -361,6 +374,34 @@ void main() {
       await stopped.future.timeout(const Duration(seconds: 10));
       expect(engine.calls, containsAllInOrder(['confirm', 'slotHead', 'roundLogs']));
       expect(session.error, isNot(contains('not counted')));
+      session.dispose();
+    });
+
+    test('the lost-race check connects the engine first: a cold reopen has not', () async {
+      await sentVote();
+      final cold = polls;
+      final remade = Completer<void>();
+      engine.handler = (cmd, args) {
+        switch (cmd) {
+          case 'confirm':
+            return {'state': 'failed', 'error': 'The transaction reverted'};
+          case 'slotHead':
+            if (!cold.connected) throw StateError('the wallet is not connected');
+            return {'head': {'index': 3, 'encryptedVoteHash': '0xdead'}};
+          default:
+            if (!remade.isCompleted) remade.complete();
+            throw StateError('stop here: $cmd');
+        }
+      };
+      final session = (await cold.resumeCast(poll))!;
+      final stopped = Completer<void>();
+      session.addListener(() {
+        if (session.error != null && !stopped.isCompleted) stopped.complete();
+      });
+      unawaited(session.run());
+      await remade.future.timeout(const Duration(seconds: 10));
+      await stopped.future.timeout(const Duration(seconds: 10));
+      expect(engine.calls, contains('roundLogs'), reason: 'the head was read, so the lost race was seen');
       session.dispose();
     });
 

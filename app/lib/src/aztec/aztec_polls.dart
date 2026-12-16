@@ -1686,6 +1686,8 @@ class CastSession extends ChangeNotifier {
   /// Whether the slot's head is no longer the parent the failed ballot named. A failed read says nothing, so it is "no".
   Future<bool> _headMoved() async {
     try {
+      // A session resumed after the app was stopped has not connected the engine yet: the slot head is read through the wallet's node.
+      await _polls.connect();
       final head = (await _slotHead())?['head'] as Map<String, dynamic>?;
       final now = head == null ? 0 : (head['index'] as num).toInt() + 1;
       return now != _sentParent;
@@ -1767,6 +1769,11 @@ class CastSession extends ChangeNotifier {
           _lostRaces++;
           _polls.engine.trace('cast tx $hash lost the race for its slot (${result.reason}); making the ballot again (attempt ${_lostRaces + 1})');
           await _hold.acquire('Another input landed on the slot first: making your ballot again');
+          if (_disposed) {
+            // The voter left while the hold was taken: nothing is started, and the hold is given back.
+            await _hold.release();
+            return;
+          }
           _resetForLostRace();
           await _runGuarded();
           return;
