@@ -1248,9 +1248,8 @@ class CastSession extends ChangeNotifier {
     final e3Id = poll.e3Id;
     final polls = _polls;
     _enter(CastStep.check, resuming ? 'Resuming from your saved progress' : 'Reading the round from Ethereum, Aztec and the CRISP server');
-    if (poll.paramSet != polls.config.paramSet) {
-      throw PollBlocked('The poll uses BFV parameter set ${poll.paramSet}; this app has circuits for set ${polls.config.paramSet} only.');
-    }
+    final paramSetRefusal = polls.config.paramSetRefusal(poll.paramSet);
+    if (paramSetRefusal != null) throw PollBlocked(paramSetRefusal);
     final slotKey = await polls.secrets.slotKey(e3Id);
     if (slotKey == null) throw PollBlocked('This phone does not hold the key of a slot registered for this poll, so it cannot ${isMask ? 'add a mask' : 'sign a ballot'}.');
 
