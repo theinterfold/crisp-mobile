@@ -13,8 +13,9 @@ build, or drop it once `@zkpassport/aztec` ships it.
 
 ## CrispAztec.json
 
-The compiled `CrispAztec` of CRISP PR #27 (theinterfold/CRISP, branch `fix/aztec-zkpassport-chain-bind`, commit
-`3c0ebae2251dd7551913a09f4ffd23266ef3fda6`, `extensions/aztec/contracts/target/crisp_aztec-CrispAztec.json`, JSON re-serialised without
-whitespace). Class `0x23e20511106fb014dcb6021aea6358a6a1f1a43617cb6ff7b6b77dbe0471d6ed`: the class of the contract the Sepolia board
-`0x9F2b02cacCC113F330d9803a118BD2E46F62BfA0` points to (`0x2381…9eab`). Its functions have the same selectors as the artifact
-`@crisp-e3/aztec` 0.29.0 bundles; it verifies registrations with the chain-binding ZKPassport verifier.
+The compiled `CrispAztec` of theinterfold/CRISP `main` at commit `12f0f22` (with the audit fixes of PRs #33 and #34),
+`extensions/aztec/contracts/target/crisp_aztec-CrispAztec.json`, JSON re-serialised without whitespace. Class
+`0x167b53970c14303deabbbc1ebaee6bf271ba44d1aa967574a9953f314a3a7d3d`: the class of the testnet `CrispAztec`
+`0x2ce63b84…ba05b` behind the Sepolia board `0x1564dA6aF49A18F0a8E394150d3f4f370F82b084`. Against the previous build (class
+`0x23e2…d6ed`) the app-facing functions (`register*`, `cast`) are unchanged; `get_round` returns `census_limit` instead of
+`input_limit` and `get_config` adds `allow_mock_documents`. A contract of another class is refused with a message naming both.
