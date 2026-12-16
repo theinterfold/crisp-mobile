@@ -602,10 +602,13 @@ class VoteConfirmation {
 enum RegistrationStep { preparing, waitingForPassport, scanned, provingOnPhone, registering, done, failed }
 
 /// Whether the system's background task of a registration that ended at [end] (`done` or `failed`) ends as done: only a failure ends it as failed.
+/// The task already ended as done when the registration transaction was sent and saved (see [RegistrationSession]), so this decides only a
+/// registration that ends before that.
 bool registrationHoldSucceeded(RegistrationStep end) => end != RegistrationStep.failed;
 
-/// Whether the system's background task of a ballot or mask whose receipt came out as [outcome] ends as done. Only a failed transaction is a
-/// failure; one that is still `pending` was sent, which is what the task was for (the page follows the receipt).
+/// Whether the system's background task of a ballot or mask ends as done, given what is known of its transaction. Only a failed transaction
+/// is a failure; one that is still `pending` was sent, which is what the task was for (the page follows the receipt). The task ends when
+/// the ballot is sent and saved, so in practice it ends as done; this keeps the rule in one tested place.
 bool castHoldSucceeded(VoteOutcome outcome) => outcome != VoteOutcome.failed;
 
 /// Registers the phone's slot for a poll: a ZKPassport request bound to the phone's Aztec account, then the `register` transaction on Aztec.
@@ -666,8 +669,9 @@ class RegistrationSession extends ChangeNotifier {
   /// another one (a session this one replaced, or that replaced it) is not this session's, and events before `passport.start` answers are held.
   final _passportGate = PassportEventGate();
 
-  /// Held from the start to the outcome of the registration transaction (done, failed or cancelled), not to the end of [run]: [run] returns
-  /// once the ZKPassport app is open, and the proof and the transaction come later.
+  /// Held from the start to the moment the registration transaction is sent and saved (or the registration fails or is cancelled first), not
+  /// to the end of [run]: [run] returns once the ZKPassport app is open, and the proof and the transaction come later. The wait for the
+  /// receipt is not held: it is only a read, the page follows it while it is open, and a reopened poll follows the saved action.
   late final _hold = ActionHold(title: 'Registering to vote', stepCount: RegistrationStep.done.index + 1);
 
   String get _pendingKey => '${poll.e3Id}';
@@ -991,6 +995,8 @@ class RegistrationSession extends ChangeNotifier {
   /// Waits for the receipt of a registration transaction the node accepted.
   Future<void> _confirm(String hash) async {
     txHash = hash;
+    // The transaction is sent and saved: the background task did its job and ends as done, whatever the receipt says.
+    await _hold.release();
     final result = await _polls.awaitReceipt(hash);
     if (result.outcome == VoteOutcome.included) {
       await _registered(hash);
@@ -1171,8 +1177,10 @@ class CastSession extends ChangeNotifier {
     ].join('\n');
   }
 
-  /// Held from the start of the vote to the receipt of its transaction (or its failure, or the panel closing): the screen stays on, and the
-  /// platform is asked to keep the app running in the background and shows the steps (see [ActionHold]).
+  /// Held from the start of the vote to the moment its transaction is sent and saved (or it fails, or the panel closes first): the screen
+  /// stays on, and the platform is asked to keep the app running in the background and shows the steps (see [ActionHold]). The wait for
+  /// the receipt is not held: [_watch] follows it while the page is open, and a reopened poll follows the saved action. A ballot that lost
+  /// the race for its slot takes the hold again for its next attempt.
   late final _hold = ActionHold(title: isMask ? 'Adding a mask' : 'Casting your vote', stepCount: CastStep.values.length);
 
   String get _pendingKey => '${poll.e3Id}';
@@ -1651,7 +1659,8 @@ class CastSession extends ChangeNotifier {
     startedAt.putIfAbsent(CastStep.done, () => stopwatch.elapsed);
     step = CastStep.done;
     detail = isMask ? 'The Aztec node accepted your mask' : 'The Aztec node accepted your ballot';
-    _hold.step(CastStep.done.index, detail);
+    // Sent and saved: the background task did its job and ends as done, whatever the receipt says.
+    await _hold.release();
     notifyListeners();
     unawaited(_watch(hash));
   }
@@ -1738,8 +1747,6 @@ class CastSession extends ChangeNotifier {
       // included, and the poll page follows it again the next time it opens.
       debugPrint('[polls] cast tx $hash: could not record its receipt: $cause');
       error = 'Your ${isMask ? 'mask' : 'ballot'} was sent to Aztec, but this phone could not save what happened to it ($cause). It is not lost: open the poll again to check it.';
-      // The ballot was sent, which is what the task was for: not a failure of the task.
-      await _hold.release();
       if (!_disposed) notifyListeners();
       return;
     }
@@ -1755,6 +1762,7 @@ class CastSession extends ChangeNotifier {
         if (_lostRaces + 1 < lostRaceAttempts) {
           _lostRaces++;
           _polls.engine.trace('cast tx $hash lost the race for its slot (${result.reason}); making the ballot again (attempt ${_lostRaces + 1})');
+          await _hold.acquire('Another input landed on the slot first: making your ballot again');
           _resetForLostRace();
           await _runGuarded();
           return;
@@ -1762,7 +1770,6 @@ class CastSession extends ChangeNotifier {
         giveUp = true;
       }
     }
-    await _hold.release(success: castHoldSucceeded(result.outcome));
     if (result.outcome == VoteOutcome.included) {
       confirmation = CastConfirmation.included;
       blockNumber = result.blockNumber;
