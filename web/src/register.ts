@@ -11,7 +11,7 @@ import { getAddress, type Address } from 'viem'
 import { mark } from './trace'
 
 /*
- * The deployed `CrispAztec` is the class `@crisp-e3/aztec` 0.30.0 inlines (CRISP main 12f0f22), but the app still connects with its own
+ * The deployed `CrispAztec` is the class `@crisp-e3/aztec` 0.31.0 inlines (CRISP 0.31.0), but the app still connects with its own
  * vendored artifact (`./zkpassport-registry/CrispAztec.json`) and checks its class against the instance on the node, so a later redeploy
  * fails with both class ids instead of a confusing revert. The ZKPassport registry was upgraded on 2 Dec 2025 and `@zkpassport/aztec`
  * 0.1.0-beta still bundles the previous one, so the upgraded artifact (`./zkpassport-registry/ZKPassportRegistry.json`) is registered too.

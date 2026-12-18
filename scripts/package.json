@@ -3,5 +3,5 @@
   "private": true,
   "type": "module",
   "scripts": { "export-circuits": "node export-circuits.mjs ../circuits" },
-  "dependencies": { "@crisp-e3/sdk": "0.30.0" }
+  "dependencies": { "@crisp-e3/sdk": "0.31.0" }
 }

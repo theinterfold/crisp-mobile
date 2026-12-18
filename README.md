@@ -7,7 +7,7 @@ proof on the phone, with a native Rust prover (Barretenberg 6.0.0 through `noir_
 |---|---|
 | `rust/` | `crisp_core`: ballot encryption, circuit inputs, witnesses, proofs, census, signatures |
 | `app/` | Flutter app. It calls `crisp_core` through flutter_rust_bridge 2.13 |
-| `circuits/` | Compiled circuits from `@crisp-e3/sdk` 0.30.0 (`scripts/export-circuits.mjs`) |
+| `circuits/` | Compiled circuits from `@crisp-e3/sdk` 0.31.0 (`scripts/export-circuits.mjs`) |
 | `docs/run-on-phones.md` | Build and run the benchmark on Android and iPhone |
 | `docs/plan.md` | Architecture, features to port, risks, next slice |
 

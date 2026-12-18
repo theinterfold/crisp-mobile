@@ -1134,6 +1134,7 @@ class CastSession extends ChangeNotifier {
 
   /// The parent the sent ballot named and the hash of its ciphertext: what tells a lost race (the head moved) and the slot head apart.
   int? _sentParent;
+  int? _sentLastSeen;
   String? _sentHash;
 
   /// The slot the sent ballot wrote (`action.slot`): a mask resumed from a saved record is for the slot the record names, which `_run` has
@@ -1353,9 +1354,10 @@ class CastSession extends ChangeNotifier {
     // census): the ballot names the head it was made against, so a moved head starts it over. Only before the transaction was proven: from
     // then on the transaction-first recovery above decides.
     if (saved != null && secrets != null && saved.phase.index < PendingPhase.txProven.index) {
-      final head = (await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot})))['head'] as Map<String, dynamic>?;
+      final answer = await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot}));
+      final head = answer['head'] as Map<String, dynamic>?;
       final parentIndexPlusOne = head == null ? 0 : (head['index'] as num).toInt() + 1;
-      if (parentIndexPlusOne != saved.parentIndexPlusOne) {
+      if (parentIndexPlusOne != saved.parentIndexPlusOne || (answer['lastSeenPlusOne'] as num).toInt() != saved.lastSeenPlusOne) {
         polls.engine.trace('resume: the slot has a newer ballot since the proofs were made; starting this ballot over');
         await polls.pending.settle(saved);
         saved = null;
@@ -1416,7 +1418,9 @@ class CastSession extends ChangeNotifier {
 
     // The head of the slot: the end of its chain of committed inputs. A new input has to name it as its parent or the tally drops it, so
     // a head that cannot be resolved is an error, never an empty slot.
-    final headInfo = (await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot})))['head'] as Map<String, dynamic>?;
+    final headAnswer = await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot}));
+    final headInfo = headAnswer['head'] as Map<String, dynamic>?;
+    final lastSeenPlusOne = (headAnswer['lastSeenPlusOne'] as num).toInt();
     SlotHead? head;
     if (headInfo != null) {
       final wanted = (headInfo['encryptedVoteHash'] as String).toLowerCase();
@@ -1511,6 +1515,7 @@ class CastSession extends ChangeNotifier {
       ciphertext: '0x${toHex(prepared.encryptedVote)}',
       ctCommitment: prepared.ctCommitment,
       parentIndexPlusOne: prepared.parentIndexPlusOne.toInt(),
+      lastSeenPlusOne: lastSeenPlusOne,
     );
     await polls.pending.save(_pendingKey, CastSecrets(option: option, proofs: proofs).toJson(), action);
     hasSavedProgress = true;
@@ -1613,6 +1618,7 @@ class CastSession extends ChangeNotifier {
             'ctCommitment': action.ctCommitment,
             'encryptedVoteHash': attestation['encryptedVoteHash'],
             'parentIndexPlusOne': action.parentIndexPlusOne,
+            'lastSeenPlusOne': action.lastSeenPlusOne,
             'prevCommitment': _field(proofs.ballot.publicInputs[0]).toString(),
             'censusRoot': context.status.censusRoot,
             'attestation': attestation,
@@ -1643,6 +1649,7 @@ class CastSession extends ChangeNotifier {
     final encryptedVoteHash = action.attestation?['encryptedVoteHash'] as String?;
     txHash = hash;
     _sentParent = action.parentIndexPlusOne;
+    _sentLastSeen = action.lastSeenPlusOne;
     _sentSlot = slot;
     _sentHash = encryptedVoteHash?.toLowerCase();
     // From here the slot's head is this ciphertext, whatever happens next.
@@ -1688,9 +1695,10 @@ class CastSession extends ChangeNotifier {
     try {
       // A session resumed after the app was stopped has not connected the engine yet: the slot head is read through the wallet's node.
       await _polls.connect();
-      final head = (await _slotHead())?['head'] as Map<String, dynamic>?;
+      final answer = await _slotHead();
+      final head = answer?['head'] as Map<String, dynamic>?;
       final now = head == null ? 0 : (head['index'] as num).toInt() + 1;
-      return now != _sentParent;
+      return now != _sentParent || (answer?['lastSeenPlusOne'] as num?)?.toInt() != _sentLastSeen;
     } catch (cause) {
       debugPrint('[polls] could not read the slot head: $cause');
       return false;
