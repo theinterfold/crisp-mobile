@@ -43,6 +43,22 @@ class CrispServer {
     return key.isEmpty ? null : Uint8List.fromList(key);
   }
 
+  /// The most a ciphertext can be (a secure-8192 one is 368,666 bytes); a longer answer is not one.
+  static const maxCiphertextBytes = 1024 * 1024;
+
+  /// The bytes of an input the server staged and attested, by their `keccak256`, whether or not Aztec has proven their epoch yet
+  /// (`GET /availability/objects/{hash}?e3_id=`). The caller checks them against the hash; any failure (status, size, timeout, network) is
+  /// `null`, because this is only one of the places the bytes may come from.
+  Future<Uint8List?> stagedCiphertext(BigInt e3Id, String hash, {Duration timeout = const Duration(seconds: 30)}) async {
+    try {
+      final response = await _client.get(Uri.parse('$baseUrl/availability/objects/$hash?e3_id=$e3Id'), headers: {'accept': 'application/octet-stream'}).timeout(timeout);
+      if (response.statusCode != 200 || response.bodyBytes.isEmpty || response.bodyBytes.length > maxCiphertextBytes) return null;
+      return response.bodyBytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// The end of the slot's chain of usable entries, or `null` when the slot holds nothing.
   Future<SlotHead?> previousCiphertext(BigInt e3Id, String address) async {
     final response = await _post('state/previous-ciphertext', {'round_id': e3Id.toString(), 'address': address});

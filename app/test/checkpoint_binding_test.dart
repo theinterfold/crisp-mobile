@@ -88,6 +88,13 @@ class _FakeEngine extends AztecEngine {
 
 ProvenTx _proven(String? actionId, {String hash = '0xaabbccddeeff', String tx = 'AAAA'}) => ProvenTx(txHash: hash, expiresAt: 4000000000, txBase64: tx, actionId: actionId);
 
+/// The slot's log with one entry at tree index [index] (a newer input than the ballot saw).
+Map<String, dynamic> _entriesAt(int index) => {
+      'entries': [
+        {'index': index, 'parentIndexPlusOne': 0, 'encryptedVoteHash': '0xdead', 'ctCommitment': '0x01'},
+      ],
+    };
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -323,6 +330,7 @@ void main() {
     Future<PendingAction> sentVote() async {
       final a = ballot(phase: PendingPhase.sent, hash: hash)
         ..parentIndexPlusOne = 0
+        ..lastSeenPlusOne = 0
         ..attestation = {'encryptedVoteHash': '0xabc'};
       await pending.save('7', {'option': 1, 'proofs': {'encryption': proof, 'ballot': proof}}, a);
       await memory.update(e3Id, (m) => m.recordVote(hash, 1, 1));
@@ -355,8 +363,8 @@ void main() {
         switch (cmd) {
           case 'confirm':
             return {'state': 'failed', 'error': 'The transaction reverted'};
-          case 'slotHead':
-            return {'head': {'index': 3, 'encryptedVoteHash': '0xdead'}};
+          case 'slotEntries':
+            return _entriesAt(3);
           default:
             // The ballot is made again: it starts by reading the round.
             if (!remade.isCompleted) remade.complete();
@@ -372,7 +380,7 @@ void main() {
       unawaited(session.run());
       await remade.future.timeout(const Duration(seconds: 10));
       await stopped.future.timeout(const Duration(seconds: 10));
-      expect(engine.calls, containsAllInOrder(['confirm', 'slotHead', 'roundLogs']));
+      expect(engine.calls, containsAllInOrder(['confirm', 'slotEntries', 'roundLogs']));
       expect(session.error, isNot(contains('not counted')));
       session.dispose();
     });
@@ -385,9 +393,9 @@ void main() {
         switch (cmd) {
           case 'confirm':
             return {'state': 'failed', 'error': 'The transaction reverted'};
-          case 'slotHead':
+          case 'slotEntries':
             if (!cold.connected) throw StateError('the wallet is not connected');
-            return {'head': {'index': 3, 'encryptedVoteHash': '0xdead'}};
+            return _entriesAt(3);
           default:
             if (!remade.isCompleted) remade.complete();
             throw StateError('stop here: $cmd');
@@ -409,7 +417,7 @@ void main() {
       await sentVote();
       engine.handler = (cmd, args) => switch (cmd) {
             'confirm' => {'state': 'failed', 'error': 'The transaction reverted'},
-            'slotHead' => {'head': null},
+            'slotEntries' => {'entries': <Map<String, dynamic>>[]},
             _ => throw StateError('unexpected $cmd'),
           };
       final session = (await polls.resumeCast(poll))!;
