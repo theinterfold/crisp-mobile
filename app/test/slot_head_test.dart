@@ -33,6 +33,16 @@ void main() {
     expect(state.lastSeenPlusOne, 3);
   });
 
+  test('bytes that cannot be decoded count as an unusable entry, not an error', () async {
+    final state = await resolveSlotState(
+      [entry(0, 0, 10), entry(1, 1, 11)],
+      bytesOf: bytes,
+      commitmentOf: (b) async => b.first == 11 ? throw StateError('not a ciphertext') : commitment(b),
+    );
+    expect(state.head?.index, 0);
+    expect(state.lastSeenPlusOne, 2);
+  });
+
   test('a slot with no usable entry has no head', () async {
     final state = await resolveSlotState([entry(0, 0, 10, commit: 99)], bytesOf: bytes, commitmentOf: commitment);
     expect(state.head, isNull);

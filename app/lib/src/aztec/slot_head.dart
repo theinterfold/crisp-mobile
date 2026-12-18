@@ -80,7 +80,14 @@ Future<SlotState> resolveSlotState(
   final index = await selectHeadIndex(entries, (entry) async {
     final bytes = await bytesOf(entry);
     if (bytes == null) throw SlotHeadUnavailable(entry);
-    final ok = BigInt.parse(await commitmentOf(bytes)) == BigInt.parse(entry.ctCommitment);
+    // Bytes that hash right but cannot be decoded as a ciphertext are an entry that does not count (the SDK's `reproducesCommitment` says
+    // false), never an error that would block the slot for good.
+    bool ok;
+    try {
+      ok = BigInt.parse(await commitmentOf(bytes)) == BigInt.parse(entry.ctCommitment);
+    } catch (_) {
+      ok = false;
+    }
     if (ok) usable[entry.index] = bytes;
     return ok;
   });
