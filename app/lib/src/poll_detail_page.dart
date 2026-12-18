@@ -234,6 +234,10 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           ],
           ..._header(phase, title, detail),
           const SizedBox(height: 16),
+          if (const {PollPhase.open, PollPhase.scheduled, PollPhase.preparing}.contains(phase)) ...[
+            VoteStepper(current: !_registered ? 0 : (_memory.voteTx != null ? 2 : 1)),
+            const SizedBox(height: 16),
+          ],
           _registrationPanel(phase),
           const SizedBox(height: 16),
           ..._votePanel(phase),
@@ -243,9 +247,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
             TallyCard(tally: _poll.tally!, mine: _memory.option, labels: [for (var i = 0; i < _poll.tally!.length; i++) _poll.optionLabel(i)]),
           ],
           const SizedBox(height: 16),
-          _rulesPanel(),
-          const SizedBox(height: 16),
-          _aztecPanel(status, phase),
+          _detailsPanel(status, phase),
         ],
       ),
     ),
@@ -257,7 +259,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     return UiError('Could not load the poll', described.message, tone: described.tone, detail: described.detail);
   }
 
-  /// The head of the page, as on the web: badge and number, the serif title, the phase in a line, then the description in its own card.
+  /// The head of the page, as on the web: badge and number, the Gramercy title, the phase in a line, the rule chips, then the description in
+  /// its own card.
   List<Widget> _header(PollPhase phase, String title, String detail) {
     final meta = _poll.metadata;
     return [
@@ -270,10 +273,16 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       ),
       const SizedBox(height: 10),
       MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: Semantics(header: true, child: Text(_poll.title, style: AppText.title))),
-      const SizedBox(height: 10),
+      const SizedBox(height: 12),
       Text(title, style: AppText.section),
       const SizedBox(height: 2),
       Text(detail, style: AppText.bodyMuted),
+      const SizedBox(height: 12),
+      RuleChips(_poll.rules),
+      if (_poll.rules.allowMockDocuments) ...[
+        const SizedBox(height: 12),
+        const Notice(error: UiError('Test documents', 'Accepts ZKPassport mock IDs, which anyone can create. For testing only.', tone: ErrorTone.warning)),
+      ],
       if (meta != null && meta.description.isNotEmpty) ...[
         const SizedBox(height: 16),
         Panel(child: Text(meta.description, style: AppText.body.copyWith(fontSize: 15, height: 1.5))),
@@ -281,46 +290,34 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
     ];
   }
 
-  /// Who can vote and when: the rule chips, a warning for test documents, and the window.
-  Widget _rulesPanel() => Panel(
+  /// The poll's facts behind one disclosure, as the web's "Details": who can vote, the window, and what Aztec says about the round.
+  Widget _detailsPanel(AztecRoundStatus? status, PollPhase phase) {
+    final tx = status?.txs.keyPublished;
+    return Panel(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Fold(
+        label: 'Details',
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const CardTitle('Who can vote'),
-          RuleChips(_poll.rules),
-          const SizedBox(height: 12),
-          const Text('Voters register with ZKPassport on Aztec and cast their ballots from this phone.', style: AppText.bodyMuted),
-          if (_poll.rules.allowMockDocuments) ...[
-            const SizedBox(height: 12),
-            const Notice(error: UiError('Test documents', 'This poll accepts ZKPassport mock IDs, which anyone can create. Use it for testing only.', tone: ErrorTone.warning)),
-          ],
-          const SizedBox(height: 12),
-          const Rule(),
-          const SizedBox(height: 6),
           RulesRows(_poll.rules),
           FactRow('Voting opens', formatLocal(_poll.opensAt)),
           FactRow('Voting closes', formatLocal(_poll.closesAt)),
           FactRow('Options', '${_poll.numOptions}', mono: true),
-        ]),
-      );
-
-  Widget _aztecPanel(AztecRoundStatus? status, PollPhase phase) {
-    final tx = status?.txs.keyPublished;
-    return Panel(
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        const CardTitle('On Aztec'),
-        if (status == null)
-          const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: Skeleton(width: 160))
-        else ...[
-          FactRow('Round', status.closed ? 'Closed' : (status.opened ? 'Open' : 'Not relayed yet'), valueColor: status.opened ? AppColors.green : AppColors.warning),
-          FactRow('Committee key', status.keyPublished ? 'Relayed' : 'Waiting', valueColor: status.keyPublished ? AppColors.green : AppColors.warning),
-          FactRow('Registered voters', '${status.members.length}', mono: true),
-          FactRow('Ballots cast', '${status.inputs}', mono: true),
-          if (phase == PollPhase.noBallots) const FactRow('Tally', 'Nothing to tally (0 ballots)'),
-          if (tx != null) ...[
-            const SizedBox(height: 4),
-            AppButton(label: 'Key transaction on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(tx))),
+          const Rule(),
+          if (status == null)
+            const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Skeleton(width: 160))
+          else ...[
+            FactRow('Round', status.closed ? 'Closed' : (status.opened ? 'Open' : 'Not relayed yet'), valueColor: status.opened ? AppColors.green : AppColors.warning),
+            FactRow('Committee key', status.keyPublished ? 'Relayed' : 'Waiting', valueColor: status.keyPublished ? AppColors.green : AppColors.warning),
+            FactRow('Registered voters', '${status.members.length}', mono: true),
+            FactRow('Ballots cast', '${status.inputs}', mono: true),
+            if (phase == PollPhase.noBallots) const FactRow('Tally', 'Nothing to tally (0 ballots)'),
+            if (tx != null) ...[
+              const SizedBox(height: 4),
+              AppButton(label: 'Key transaction on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(tx))),
+            ],
           ],
-        ],
-      ]),
+        ]),
+      ),
     );
   }
 
@@ -339,12 +336,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
         if (session != null && (session.active || session.step == RegistrationStep.failed)) ..._registrationProgress(session)
         else if (registered) ..._registeredBody()
         else ...[
-          Text(
-            'Scan your passport or ID card once in the ZKPassport app. The proof establishes that you meet the rules and that this '
-            'document has not registered for this poll before. Your phone then registers a key for this poll on Aztec.',
-            style: AppText.bodyMuted,
-          ),
-          const TextLink('Learn how your information is handled', url: SiteLinks.faq),
+          const Text('Scan your passport or ID once in ZKPassport. Your phone then registers a key for this poll on Aztec.', style: AppText.bodyMuted),
+          const TextLink('How your data is handled', url: SiteLinks.faq),
           const SizedBox(height: 12),
           AppButton(
             label: 'Register with ZKPassport',
@@ -363,9 +356,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
   List<Widget> _registeredBody() {
     final tx = _memory.registrationTx ?? _status?.txs.members.elementAtOrNull(_status!.members.indexWhere((m) => m.toLowerCase() == _slot!.address.toLowerCase()));
     return [
-      const Text('Registered. Your phone holds the key of its slot for this poll, so it can vote.', style: AppText.bodyMuted),
-      const SizedBox(height: 8),
-      FactRow('Slot', shortAddress(_slot!.address), mono: true),
+            FactRow('Slot', shortAddress(_slot!.address), mono: true),
       if (tx != null) ...[
         const SizedBox(height: 4),
         AppButton(label: 'Registration on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(tx))),
@@ -400,7 +391,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
             state: rowState(step),
             detail: s.step == step && step == RegistrationStep.waitingForPassport ? (s.bridgeConnected ? 'Connected to the ZKPassport bridge' : 'Connecting to the ZKPassport bridge') : null,
           ),
-      if (s.step == RegistrationStep.registering) const Padding(padding: EdgeInsets.only(top: 4), child: Meta('Keep the app open. Your phone proves the Aztec transaction itself.')),
+      if (s.step == RegistrationStep.registering) const Padding(padding: EdgeInsets.only(top: 4), child: Meta('Keep the app open.')),
       const SizedBox(height: 12),
       if (!failed && s.url != null && s.step.index < RegistrationStep.registering.index) ...[
         AppButton(label: 'Open ZKPassport', icon: Icons.open_in_new, onPressed: () => s.openPassportApp()),
@@ -452,8 +443,8 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
             CardTitle(voted ? 'Change your vote' : 'Cast your vote'),
             Text(
               !_registered
-                  ? 'Register with your passport first. Then you can vote here.'
-                  : (voted ? 'Your last ballot counts. Pick an option to replace it.' : 'Pick one option. You can change it while voting is open.'),
+                  ? 'Register first to vote.'
+                  : (voted ? 'Your last ballot counts. Pick an option to replace it.' : 'You can change it until voting closes.'),
               style: AppText.bodyMuted,
             ),
             const SizedBox(height: 12),
@@ -468,7 +459,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
             const SizedBox(height: 10),
             Text(
               canVote
-                  ? (_selected == null ? 'Choose an option to continue.' : 'Your phone encrypts and proves your vote, then sends it to Aztec. Your choice stays secret.')
+                  ? (_selected == null ? 'Choose an option to continue.' : 'Encrypted on your phone. Your choice stays secret.')
                   : (_registered ? 'Voting is not available right now.' : 'Only registered voters can vote.'),
               style: AppText.meta,
               textAlign: TextAlign.center,
@@ -495,33 +486,34 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
       if (session == null || !session.active) ...[
         const SizedBox(height: 16),
         Panel(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const CardTitle('Optional: add a mask'),
-            const Text(
-              "A mask is an empty encrypted ballot added to a verified voter's slot. Only verified voters can add one, and each voter's "
-              "ballots and masks together are capped per poll. It never changes anyone's choice, but on Aztec it looks exactly like a vote "
-              'or a re-vote, so nobody can reliably prove from the chain how a voter ultimately voted. Masking a random voter gives them cover; '
-              'masking your own ballot covers your own activity.',
-              style: AppText.bodyMuted,
-            ),
-            if (last != null) ...[
-              const SizedBox(height: 12),
-              const Rule(),
-              const SizedBox(height: 6),
-              FactRow('Last mask', formatLocal(last.at)),
-              FactRow('Transaction', shortAddress(last.tx), mono: true),
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Fold(
+            label: 'Add a mask (optional)',
+            open: _mask != null || last != null,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text(
+                "A mask is an empty encrypted ballot added to a registered voter's slot. It changes nobody's choice but looks like a vote on Aztec, "
+                'so no one can prove how a voter voted. Ballots and masks together are capped per voter.',
+                style: AppText.bodyMuted,
+              ),
+              if (last != null) ...[
+                const SizedBox(height: 12),
+                FactRow('Last mask', formatLocal(last.at)),
+                FactRow('Transaction', shortAddress(last.tx), mono: true),
+                const SizedBox(height: 8),
+                AppButton(label: 'View on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(last.tx))),
+              ],
+              const SizedBox(height: 16),
+              AppButton(label: 'Mask a random voter', icon: Icons.shuffle, kind: ButtonKind.outline, onPressed: canMask ? () => _startMask(MaskTarget.random) : null),
               const SizedBox(height: 8),
-              AppButton(label: 'View on Aztec', icon: Icons.open_in_new, kind: ButtonKind.outline, onPressed: () => openLink(context, _config.aztecTxUrl(last.tx))),
-            ],
-            const SizedBox(height: 16),
-            AppButton(label: 'Mask a random voter', icon: Icons.shuffle, kind: ButtonKind.outline, onPressed: canMask ? () => _startMask(MaskTarget.random) : null),
-            const SizedBox(height: 8),
-            AppButton(label: 'Mask my own ballot', icon: Icons.person_outline, kind: ButtonKind.outline, onPressed: canMask ? () => _startMask(MaskTarget.self) : null),
-            if (!canMask) ...[
-              const SizedBox(height: 10),
-              Text(_registered ? 'Another action is running.' : 'Only registered voters can add a mask.', style: AppText.meta, textAlign: TextAlign.center),
-            ],
-          ]),
+              AppButton(label: 'Mask my own ballot', icon: Icons.person_outline, kind: ButtonKind.outline, onPressed: canMask ? () => _startMask(MaskTarget.self) : null),
+              if (!canMask) ...[
+                const SizedBox(height: 10),
+                Text(_registered ? 'Another action is running.' : 'Only registered voters can add a mask.', style: AppText.meta, textAlign: TextAlign.center),
+              ],
+              const SizedBox(height: 12),
+            ]),
+          ),
         ),
       ],
     ];
@@ -537,10 +529,7 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           Expanded(child: Semantics(header: true, child: const Text('Vote cast', style: AppText.card))),
         ]),
         const SizedBox(height: 8),
-        const Text(
-          'Your encrypted ballot is on Aztec (confirmed once proven). Your vote is secret. Not even an individual member of the committee can decrypt it. Only the final tally is decrypted.',
-          style: AppText.bodyMuted,
-        ),
+        const Text('Your encrypted ballot is on Aztec. Only the total is revealed.', style: AppText.bodyMuted),
         const SizedBox(height: 12),
         const Rule(),
         const SizedBox(height: 6),
@@ -584,11 +573,11 @@ class _PollDetailPageState extends State<PollDetailPage> with WidgetsBindingObse
           Text(
             done
                 ? (s.confirmation == CastConfirmation.included
-                    ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${s.headNote} ${mask ? 'It does not change anyone\'s choice.' : 'Your vote is secret.'}'
-                    : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for the block that includes it. ${mask ? 'It does not change anyone\'s choice.' : 'Your vote is secret.'}')
+                    ? 'Your encrypted ${mask ? 'mask' : 'ballot'} is in an Aztec block${s.blockNumber == null ? '' : ' (block ${s.blockNumber})'}. ${s.headNote}'
+                    : 'The Aztec node accepted your encrypted ${mask ? 'mask' : 'ballot'}. Waiting for its block.')
                 : (s.resuming
                     ? 'Carrying on from the progress saved on this phone${s.restored.isEmpty ? '' : ': ${s.restored.map((r) => castStepLabel(r, mask: mask).toLowerCase()).join(', ')} are not repeated'}.'
-                    : 'Your phone makes the proofs and the Aztec transaction itself. It takes a few minutes. You can leave the app: it keeps working in the background.'),
+                    : 'Your phone makes the proofs and sends the transaction. It takes a few minutes; you can leave the app.'),
             style: AppText.bodyMuted,
           ),
         ],

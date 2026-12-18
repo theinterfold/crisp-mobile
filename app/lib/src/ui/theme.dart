@@ -1,10 +1,15 @@
 import 'package:material_ui/material_ui.dart';
 
-/// The Interfold palette: black and white, with green only where the app acts on a vote.
+/// The Interfold palette, as the web app takes it from the governance app: Interfold Black and Green on a mint ground, white surfaces,
+/// green only where the app acts on a vote.
 abstract final class AppColors {
   static const ink = Color(0xFF121718);
   static const paper = Color(0xFFFFFFFF);
-  static const ground = Color(0xFFF1F1F1);
+  static const mint = Color(0xFFD9FCE8);
+  static const mintPale = Color(0xFFEAFDF1);
+  static const mintLine = Color(0xFFA9E3BF);
+  static const mintShade = Color(0xFFC1F0D4);
+  static const ground = mintPale;
   static const chrome = Color(0xFFE7E8E8);
   static const stroke = Color(0xFFD9DADA);
   static const strokeHover = Color(0xFFB3B5B5);
@@ -13,8 +18,6 @@ abstract final class AppColors {
   static const muted = Color(0xFF596364);
   static const muted2 = Color(0xFF737D7E);
   static const green = Color(0xFF3A5E3C);
-  static const greenSoft = Color(0xFFE6ECE6);
-  static const greenBorder = Color(0xFFC7D4C7);
   static const negative = Color(0xFFA84932);
   static const negativeSoft = Color(0xFFF6E9E5);
   static const negativeBorder = Color(0xFFE3C4BB);
@@ -32,10 +35,12 @@ abstract final class AppRadius {
   static const border = BorderRadius.all(Radius.circular(r));
 }
 
-/// Inter for the interface, Source Serif 4 for editorial titles, JetBrains Mono for addresses,
-/// hashes and numbers. The fonts are bundled, so the app looks the same offline.
+/// ABC Gramercy for display titles (in Interfold Green), Inter for the interface, Office Code Pro for small technical labels, addresses and
+/// numbers. The fonts are bundled, so the app looks the same offline.
 abstract final class AppText {
   static const _inter = 'Inter';
+  static const _serif = 'Gramercy';
+  static const _mono = 'OfficeCodePro';
 
   static const body = TextStyle(fontFamily: _inter, fontSize: 14, height: 1.45, fontWeight: FontWeight.w400, color: AppColors.ink);
   static const bodyMuted = TextStyle(fontFamily: _inter, fontSize: 14, height: 1.45, fontWeight: FontWeight.w400, color: AppColors.muted);
@@ -43,20 +48,23 @@ abstract final class AppText {
   static const meta = TextStyle(fontFamily: _inter, fontSize: 13, height: 1.35, fontWeight: FontWeight.w500, color: AppColors.muted);
   static const button = TextStyle(fontFamily: _inter, fontSize: 15, height: 1.2, fontWeight: FontWeight.w600);
 
-  /// Card and section titles: the web's `h2`/`h3`, in the serif.
-  static const card = TextStyle(fontFamily: 'SourceSerif4', fontSize: 20, height: 1.25, fontWeight: FontWeight.w600, color: AppColors.ink);
+  /// The title of a card section: the web's `.card h2`, in Inter.
+  static const cardTitle = TextStyle(fontFamily: _inter, fontSize: 17, height: 1.3, fontWeight: FontWeight.w600, color: AppColors.ink);
+
+  /// A poll's title in the list and a status heading: the web's `h3`, in Gramercy.
+  static const card = TextStyle(fontFamily: _serif, fontSize: 22, height: 1.1, letterSpacing: -0.66, fontWeight: FontWeight.w400, color: AppColors.green);
 
   /// The mono caps above a title: the web's `.eyebrow`.
-  static const eyebrow = TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12, height: 1.35, letterSpacing: 0.9, fontWeight: FontWeight.w400, color: AppColors.muted);
+  static const eyebrow = TextStyle(fontFamily: _mono, fontSize: 12, height: 1.35, letterSpacing: 1.2, fontWeight: FontWeight.w500, color: AppColors.muted);
 
   /// The text of a badge: mono caps.
-  static const badge = TextStyle(fontFamily: 'JetBrainsMono', fontSize: 11, height: 1.2, letterSpacing: 0.66, fontWeight: FontWeight.w500);
+  static const badge = TextStyle(fontFamily: _mono, fontSize: 11, height: 1.2, letterSpacing: 0.66, fontWeight: FontWeight.w500);
 
-  static const title = TextStyle(fontFamily: 'SourceSerif4', fontSize: 32, height: 1.15, fontWeight: FontWeight.w600, color: AppColors.ink);
-  static const headline = TextStyle(fontFamily: 'SourceSerif4', fontSize: 24, height: 1.2, fontWeight: FontWeight.w600, color: AppColors.ink);
+  static const title = TextStyle(fontFamily: _serif, fontSize: 36, height: 1, letterSpacing: -1.08, fontWeight: FontWeight.w400, color: AppColors.green);
+  static const headline = TextStyle(fontFamily: _serif, fontSize: 24, height: 1.1, letterSpacing: -0.72, fontWeight: FontWeight.w400, color: AppColors.green);
 
-  static const mono = TextStyle(fontFamily: 'JetBrainsMono', fontSize: 13, height: 1.4, fontWeight: FontWeight.w400, color: AppColors.ink);
-  static const monoMeta = TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12, height: 1.4, fontWeight: FontWeight.w400, color: AppColors.muted);
+  static const mono = TextStyle(fontFamily: _mono, fontSize: 13, height: 1.4, fontWeight: FontWeight.w500, color: AppColors.ink);
+  static const monoMeta = TextStyle(fontFamily: _mono, fontSize: 12, height: 1.4, fontWeight: FontWeight.w500, color: AppColors.muted);
 
   static const textTheme = TextTheme(
     displaySmall: title,

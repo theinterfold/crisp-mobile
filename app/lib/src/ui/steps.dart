@@ -6,6 +6,45 @@ import 'format.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
+/// Verify, Vote, Done: three segments in place of explanatory paragraphs, as the web shows a voter's progress. [current] is 0, 1 or 2.
+class VoteStepper extends StatelessWidget {
+  const VoteStepper({super.key, required this.current});
+
+  static const steps = ['Verify', 'Vote', 'Done'];
+  final int current;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    container: true,
+    label: 'Step ${current + 1} of 3: ${steps[current]}',
+    excludeSemantics: true,
+    child: Row(children: [
+      for (final (i, step) in steps.indexed) ...[
+        if (i > 0) const SizedBox(width: 4),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              step,
+              style: AppText.section.copyWith(
+                fontSize: 14,
+                color: i < current ? AppColors.muted : (i == current ? AppColors.ink : AppColors.muted2),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              height: 3,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(2),
+                color: i < current ? AppColors.ink : (i == current ? AppColors.green : AppColors.stroke),
+              ),
+            ),
+          ]),
+        ),
+      ],
+    ]),
+  );
+}
+
 /// Where a step of a multi-step action stands.
 enum RowState { done, active, pending }
 
