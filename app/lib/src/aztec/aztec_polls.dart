@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart' show Uint64List;
 import 'package:http/http.dart' as http;
@@ -18,6 +19,7 @@ import 'passport_event_gate.dart';
 import 'passport_link.dart';
 import 'pending_action.dart';
 import 'poll_models.dart';
+import 'slot_head.dart';
 
 /// Why the app cannot register or vote right now, in words for the voter.
 class PollBlocked implements Exception {
@@ -158,6 +160,42 @@ class AztecPolls {
   Future<AztecRoundStatus> roundStatus(Poll poll) async {
     await _initWorker();
     return AztecRoundStatus.fromJson(await engine.call('roundLogs', {'e3Id': poll.e3Id.toString()}, const Duration(minutes: 3)));
+  }
+
+  /// The `InputCommitted` entries of `slot`, from Aztec's public logs.
+  Future<List<SlotEntry>> slotEntries(BigInt e3Id, String slot) async {
+    final answer = await engine.call('slotEntries', {'e3Id': e3Id.toString(), 'slot': slot});
+    return [for (final entry in answer['entries'] as List<dynamic>) SlotEntry.fromJson(entry as Map<String, dynamic>)];
+  }
+
+  /// The ciphertext of a slot entry, from the first place that has bytes matching its logged hash: the server's staged copy (served
+  /// whoever staged it, before Aztec proves the epoch), the server's proven head, this phone's own copy. The requests do not depend on
+  /// what this phone holds, so the server cannot tell a mask from a re-vote by which of them are made.
+  Future<Uint8List?> _bytesOfEntry(Poll poll, String slot, SlotEntry entry, PollMemory memory) async {
+    Future<bool> matches(Uint8List bytes) async => bytes.isNotEmpty && (await keccak256Hex(data: bytes)).toLowerCase() == entry.encryptedVoteHash;
+    final staged = await server.stagedCiphertext(poll.e3Id, entry.encryptedVoteHash);
+    if (staged != null && await matches(staged)) return staged;
+    final proven = await server.previousCiphertext(poll.e3Id, slot).then<SlotHead?>((head) => head, onError: (Object _) => null);
+    if (proven != null && await matches(proven.ciphertext)) return proven.ciphertext;
+    final local = memory.ciphertexts[entry.encryptedVoteHash];
+    if (local != null) {
+      final bytes = fromHex(local);
+      if (await matches(bytes)) return bytes;
+    }
+    return null;
+  }
+
+  /// Where `slot` stands for its next input: the end of its chain of entries whose ciphertext re-commits to the logged commitment (exactly how
+  /// the tally picks the head, so a poisoned entry cannot make a ballot name the wrong parent), and the guard `cast` carries. Throws
+  /// [SlotHeadUnavailable] when an entry that could decide the head has bytes nowhere this phone can read.
+  Future<SlotState> slotState(Poll poll, String slot, Preset preset, {PollMemory? memory}) async {
+    final entries = await slotEntries(poll.e3Id, slot);
+    final kept = memory ?? await this.memory.read(poll.e3Id);
+    return resolveSlotState(
+      entries,
+      bytesOf: (entry) => _bytesOfEntry(poll, slot, entry, kept),
+      commitmentOf: (bytes) => ciphertextCommitment(preset: preset, ciphertext: bytes),
+    );
   }
 
   /// Starts the embedded wallet (the PXE) with this phone's Aztec account and returns the account's address. The first start makes the
@@ -1062,7 +1100,6 @@ enum CastConfirmation { pending, included, failed }
 
 /// What Aztec's logs show of an included input: it is the end of its slot's chain (`head`), something was added to the slot after it
 /// (`superseded`, for instance a mask), or the logs do not show it yet (`unseen`). Either way it counts only once its epoch is proven.
-enum HeadStatus { head, superseded, unseen }
 
 /// What a cast needs from the checks of the round, for the steps after them.
 class _CastContext {
@@ -1354,10 +1391,9 @@ class CastSession extends ChangeNotifier {
     // census): the ballot names the head it was made against, so a moved head starts it over. Only before the transaction was proven: from
     // then on the transaction-first recovery above decides.
     if (saved != null && secrets != null && saved.phase.index < PendingPhase.txProven.index) {
-      final answer = await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot}));
-      final head = answer['head'] as Map<String, dynamic>?;
-      final parentIndexPlusOne = head == null ? 0 : (head['index'] as num).toInt() + 1;
-      if (parentIndexPlusOne != saved.parentIndexPlusOne || (answer['lastSeenPlusOne'] as num).toInt() != saved.lastSeenPlusOne) {
+      // Any input that landed on the slot since moves its latest entry: the ballot, whose parent and guard were read before, starts over.
+      final entries = await polls.slotEntries(e3Id, slot);
+      if (lastSeenOf(entries) != saved.lastSeenPlusOne) {
         polls.engine.trace('resume: the slot has a newer ballot since the proofs were made; starting this ballot over');
         await polls.pending.settle(saved);
         saved = null;
@@ -1416,28 +1452,16 @@ class CastSession extends ChangeNotifier {
       throw PollBlocked("The committee key the server returned does not match the poll's on-chain commitment. Not voting.");
     }
 
-    // The head of the slot: the end of its chain of committed inputs. A new input has to name it as its parent or the tally drops it, so
-    // a head that cannot be resolved is an error, never an empty slot.
-    final headAnswer = await _timed('slot head', () => polls.engine.call('slotHead', {'e3Id': e3Id.toString(), 'slot': slot}));
-    final headInfo = headAnswer['head'] as Map<String, dynamic>?;
-    final lastSeenPlusOne = (headAnswer['lastSeenPlusOne'] as num).toInt();
-    SlotHead? head;
-    if (headInfo != null) {
-      final wanted = (headInfo['encryptedVoteHash'] as String).toLowerCase();
-      final local = memory.ciphertexts[wanted];
-      if (local != null && (await keccak256Hex(data: fromHex(local))).toLowerCase() == wanted) {
-        head = SlotHead(fromHex(local), (headInfo['index'] as num).toInt());
-      } else {
-        final served = await polls.server.previousCiphertext(e3Id, slot);
-        if (served == null || served.index != headInfo['index'] || (await keccak256Hex(data: served.ciphertext)).toLowerCase() != wanted) {
-          throw PollBlocked(
-            "This slot's latest ballot is on Aztec, but the CRISP server cannot serve it yet: it reads Aztec once an epoch is proven, "
-            'about one to two hours after the ballot. Try again later.',
-          );
-        }
-        head = served;
-      }
+    // The head of the slot: the end of its chain of usable entries (their bytes re-commit to the logged commitment, as the tally judges them).
+    // A new input has to name it as its parent or the tally drops it, so a head that cannot be resolved is an error, never an empty slot.
+    final SlotState slotState;
+    try {
+      slotState = await _timed('slot head', () => polls.slotState(poll, slot, preset, memory: memory));
+    } on SlotHeadUnavailable catch (unavailable) {
+      throw PollBlocked(unavailable.message);
     }
+    final head = slotState.head;
+    final lastSeenPlusOne = slotState.lastSeenPlusOne;
 
     // ------------------------------------------------------------------------------------------------------
     _enter(CastStep.encrypt, isMask ? 'Encrypting an empty ballot to the committee key' : 'Encrypting your ballot to the committee key');
@@ -1683,22 +1707,20 @@ class CastSession extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<Map<String, dynamic>?> _slotHead() async {
+  Future<(String, List<SlotEntry>)?> _slotEntries() async {
     final slot = _sentSlot ?? maskedSlot ?? (await _polls.secrets.slotKey(poll.e3Id))?.address;
     if (slot == null) return null;
-    final answer = await _polls.engine.call('slotHead', {'e3Id': poll.e3Id.toString(), 'slot': slot, if (_sentHash != null) 'encryptedVoteHash': _sentHash});
-    return answer;
+    return (slot, await _polls.slotEntries(poll.e3Id, slot));
   }
 
-  /// Whether the slot's head is no longer the parent the failed ballot named. A failed read says nothing, so it is "no".
+  /// Whether another input landed on the slot since the failed ballot was made: its latest entry (the guard `cast` carries) is no longer the
+  /// one the ballot saw. A failed read says nothing, so it is "no".
   Future<bool> _headMoved() async {
     try {
       // A session resumed after the app was stopped has not connected the engine yet: the slot head is read through the wallet's node.
       await _polls.connect();
-      final answer = await _slotHead();
-      final head = answer?['head'] as Map<String, dynamic>?;
-      final now = head == null ? 0 : (head['index'] as num).toInt() + 1;
-      return now != _sentParent || (answer?['lastSeenPlusOne'] as num?)?.toInt() != _sentLastSeen;
+      final slotEntries = await _slotEntries();
+      return slotEntries != null && lastSeenOf(slotEntries.$2) != _sentLastSeen;
     } catch (cause) {
       debugPrint('[polls] could not read the slot head: $cause');
       return false;
@@ -1709,10 +1731,20 @@ class CastSession extends ChangeNotifier {
   Future<HeadStatus> _headStatusOf() async {
     for (var attempt = 1; attempt <= 3; attempt++) {
       try {
-        final answer = await _slotHead();
-        final head = answer?['head'] as Map<String, dynamic>?;
-        if (head != null && (head['encryptedVoteHash'] as String).toLowerCase() == _sentHash) return HeadStatus.head;
-        if (answer?['contains'] == true) return HeadStatus.superseded;
+        final slotEntries = await _slotEntries();
+        final sentHash = _sentHash;
+        final sentParent = _sentParent;
+        if (slotEntries != null && sentHash != null && sentParent != null) {
+          final (slot, entries) = slotEntries;
+          if (selectionOf(entries, null, encryptedVoteHash: sentHash, parentIndexPlusOne: sentParent) != HeadStatus.unseen) {
+            // Judged the way the tally judges it. A head that cannot be resolved yet (bytes nowhere) leaves it "unseen": confirmed once proven.
+            final preset = BfvParamSets.presetOf(poll.paramSet);
+            if (preset != null) {
+              final state = await _polls.slotState(poll, slot, preset);
+              return selectionOf(entries, state.head?.index, encryptedVoteHash: sentHash, parentIndexPlusOne: sentParent);
+            }
+          }
+        }
       } catch (cause) {
         debugPrint('[polls] could not confirm the slot head: $cause');
       }
@@ -1725,6 +1757,7 @@ class CastSession extends ChangeNotifier {
   String get headNote => switch (headStatus) {
         HeadStatus.head => "Aztec shows it as the slot's latest input; confirmed once proven.",
         HeadStatus.superseded => 'Another input (for example a mask) was added to the slot after it; confirmed once proven.',
+        HeadStatus.dropped => "Aztec has it, but it does not extend the slot's latest ballot, so the tally will not count it. Vote again.",
         HeadStatus.unseen => 'Aztec has not shown it in its logs yet; confirmed once proven.',
         null => 'Confirmed once proven.',
       };

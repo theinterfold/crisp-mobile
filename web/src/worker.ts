@@ -644,25 +644,17 @@ async function register(args: Json): Promise<Json> {
 // Casting
 // ---------------------------------------------------------------------------------------------------------------
 
-/** The entry that holds `slot` (the end of its chain of committed inputs), from Aztec's public logs; a new input names it as its parent. */
-async function slotHead(args: Json): Promise<Json> {
+/**
+ * The `InputCommitted` entries of `slot`, from Aztec's public logs (which show an input the moment its block exists). The host judges which
+ * entry is the slot's head: an entry counts only if its ciphertext re-commits to `ctCommitment` (`slotState` in `aztec_polls.dart`).
+ */
+async function slotEntries(args: Json): Promise<Json> {
   const { client } = requireClient()
-  const { slotHeadIndex } = await import('@crisp-e3/sdk')
   const slot = args.slot as Address
   const logs = (await client.logs('InputCommitted', { e3Id: BigInt(args.e3Id) })).filter((log) => log.slot.toLowerCase() === slot.toLowerCase())
-  const index = await slotHeadIndex(
-    logs.map((log) => ({ index: log.index, slot: log.slot, parentIndexPlusOne: log.parentIndexPlusOne })),
-    slot,
-    () => true,
-  )
-  // `contains`: whether the input with this ciphertext is in the slot's chain at all (it is the head, or something was added after it).
-  const wanted = (args.encryptedVoteHash as string | undefined)?.toLowerCase()
-  const contains = wanted === undefined ? undefined : logs.some((log) => log.encryptedVoteHash.toLowerCase() === wanted)
-  // The slot's latest committed input (index + 1), usable or not: the guard `CrispAztec.cast` (0.31) carries, which reverts when it is not current.
-  const lastSeenPlusOne = logs.reduce((latest, log) => Math.max(latest, log.index + 1), 0)
-  if (index === undefined) return { head: null, contains, lastSeenPlusOne }
-  const entry = logs.find((log) => log.index === index)!
-  return { head: { index, encryptedVoteHash: entry.encryptedVoteHash }, contains, lastSeenPlusOne }
+  return {
+    entries: logs.map((log) => ({ index: log.index, parentIndexPlusOne: log.parentIndexPlusOne, encryptedVoteHash: log.encryptedVoteHash, ctCommitment: log.ctCommitment })),
+  }
 }
 
 /** A 64-byte `r ‖ s` signature carries no recovery id, so try both parities. */
@@ -958,7 +950,7 @@ const commands: Record<string, (args: Json) => Promise<Json>> = {
   baseVkHashes,
   roundOnChain,
   register,
-  slotHead,
+  slotEntries,
   stage,
   cast,
   confirm,
