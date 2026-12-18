@@ -148,7 +148,7 @@ export async function startPassportRequest(
   const zkPassport = new ZKPassport(args.domain)
   const { rules } = args
   let query = await zkPassport.request({
-    name: 'CRISP Signal',
+    name: 'CRISP Poll',
     purpose: args.purpose,
     scope: args.scope,
     mode: 'compressed',

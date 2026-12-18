@@ -9,7 +9,7 @@
     <!-- Doze ignores wake locks and holds back the CPU and the network of an app that is not exempt from battery optimisation, foreground service or not. The app asks once, when the first vote starts. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application
-        android:label="CRISP"
+        android:label="CRISP Poll"
         android:name="${applicationName}"
         android:largeHeap="true"
         android:networkSecurityConfig="@xml/network_security_config"
