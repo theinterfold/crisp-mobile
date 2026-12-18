@@ -64,7 +64,7 @@ class _CrispAppState extends State<CrispApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        title: 'CRISP',
+        title: 'CRISP Poll',
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         themeMode: ThemeMode.light,

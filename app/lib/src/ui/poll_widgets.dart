@@ -13,12 +13,12 @@ class PollPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => switch (phase) {
-        PollPhase.open => const StatusPill('Open', color: AppColors.green, background: AppColors.greenSoft, border: AppColors.greenBorder),
-        PollPhase.preparing => const StatusPill('Preparing', color: AppColors.info, background: AppColors.infoSoft, border: AppColors.infoBorder),
-        PollPhase.scheduled => const StatusPill('Not open yet', color: AppColors.info, background: AppColors.infoSoft, border: AppColors.infoBorder),
+        PollPhase.open => const StatusPill('Open', color: AppColors.green, background: AppColors.mintShade, border: AppColors.mintLine),
+        PollPhase.preparing => const StatusPill('Preparing', color: AppColors.muted, background: AppColors.surfaceMuted, border: AppColors.stroke),
+        PollPhase.scheduled => const StatusPill('Not open yet', color: AppColors.muted, background: AppColors.surfaceMuted, border: AppColors.stroke),
         PollPhase.tallying => const StatusPill('Counting', color: AppColors.warning, background: AppColors.warningSoft, border: AppColors.warningBorder),
         PollPhase.decrypting => const StatusPill('Decrypting', color: AppColors.warning, background: AppColors.warningSoft, border: AppColors.warningBorder),
-        PollPhase.finalResult => const StatusPill('Result', color: AppColors.paper, background: AppColors.ink, border: AppColors.ink, dot: false),
+        PollPhase.finalResult => const StatusPill('Result', color: AppColors.green, background: AppColors.mintShade, border: AppColors.mintLine),
         PollPhase.failed => const StatusPill('Failed', color: AppColors.negative, background: AppColors.negativeSoft, border: AppColors.negativeBorder),
         PollPhase.stalled => const StatusPill('Stalled', color: AppColors.negative, background: AppColors.negativeSoft, border: AppColors.negativeBorder),
         PollPhase.noBallots => const StatusPill('No ballots', color: AppColors.muted, background: AppColors.surfaceMuted, border: AppColors.stroke),
@@ -27,15 +27,15 @@ class PollPill extends StatelessWidget {
 
 /// One line of what the poll says about its phase.
 (String, String) phaseText(Poll poll, PollPhase phase, int now) => switch (phase) {
-      PollPhase.preparing => ('Preparing the poll', 'The committee is making the poll key and the keeper is relaying it to Aztec. This takes a few minutes.'),
+      PollPhase.preparing => ('Preparing the poll', 'The committee key is on its way to Aztec. Usually a few minutes.'),
       PollPhase.scheduled => ('Voting opens soon', 'Opens ${formatLocal(poll.opensAt)}.'),
       PollPhase.open => ('Voting is open', '${formatDuration(Duration(seconds: poll.closesAt - now))} left. Closes ${formatLocal(poll.closesAt)}.'),
-      PollPhase.tallying => ('Voting is closed', 'The ballots are being sealed on Aztec and counted.'),
-      PollPhase.decrypting => ('Decrypting the result', 'The committee is decrypting the tally.'),
-      PollPhase.finalResult => ('Results are in', 'The poll ended and the tally is below.'),
-      PollPhase.failed => ('This poll failed', 'The committee could not finish it. No result will come.'),
-      PollPhase.stalled => ('This poll stalled', 'The committee never published a key before the window closed. No ballot can be cast.'),
-      PollPhase.noBallots => ('No ballots were cast', 'No ballots were cast in this poll, so there is nothing to tally or decrypt.'),
+      PollPhase.tallying => ('Voting is closed', 'Counting the ballots on Aztec.'),
+      PollPhase.decrypting => ('Decrypting the result', 'The committee is decrypting the total.'),
+      PollPhase.finalResult => ('Results are in', 'The result is below.'),
+      PollPhase.failed => ('This poll failed', 'No result will come.'),
+      PollPhase.stalled => ('This poll stalled', 'No key was published before voting closed. No ballot can be cast.'),
+      PollPhase.noBallots => ('No ballots were cast', 'Nothing to tally.'),
     };
 
 /// The mono caps line above a poll's title: `#1 · INTERFOLD`.
@@ -91,7 +91,7 @@ class StatLine extends StatelessWidget {
       );
 }
 
-/// A poll in the list, as the web's `.poll-row`: badge and number, serif title, description, rule chips, and the window under a rule.
+/// A poll in the list, as the web's `.poll-row`: badge and number, Gramercy title, a line of description, rule chips, and the window under a rule.
 class PollListItem extends StatelessWidget {
   const PollListItem({super.key, required this.poll, required this.now, required this.onTap});
 
@@ -120,8 +120,8 @@ class PollListItem extends StatelessWidget {
             const SizedBox(height: 12),
             Text(poll.title, style: AppText.card),
             if (description.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(description, style: AppText.bodyMuted, maxLines: 2, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 8),
+              Text(description, style: AppText.bodyMuted, maxLines: 1, overflow: TextOverflow.ellipsis),
             ],
             const SizedBox(height: 12),
             RuleChips(poll.rules),
@@ -133,10 +133,7 @@ class PollListItem extends StatelessWidget {
               PollPhase.scheduled || PollPhase.preparing => StatLine('Opens', formatLocal(poll.opensAt)),
               _ => StatLine('Closed', formatLocal(poll.closesAt)),
             },
-            if (tally != null)
-              StatLine('Result', [for (var i = 0; i < tally.length; i++) '${poll.optionLabel(i)} ${tally[i]}'].join(' · '))
-            else
-              StatLine('Options', '${poll.numOptions}'),
+            if (tally != null) StatLine('Result', [for (var i = 0; i < tally.length; i++) '${poll.optionLabel(i)} ${tally[i]}'].join(' · ')),
           ]),
         ),
       ),

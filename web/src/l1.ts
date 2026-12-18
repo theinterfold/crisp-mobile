@@ -14,7 +14,7 @@ const MAX_OPTIONS = 10
 const LIMITS = { title: 160, organisation: 80, description: 4000, option: 80 } as const
 const isText = (value: unknown, max: number): value is string => typeof value === 'string' && value.length <= max
 
-/** Accepts exactly a CRISP Signal poll document within the form's limits (`parseMetadata` of the poll app). */
+/** Accepts exactly a CRISP Poll document within the form's limits (`parseMetadata` of the poll app). */
 function parseMetadata(value: unknown): PollMetadata {
   if (typeof value === 'object' && value !== null && 'schema' in value && value.schema === 'crisp-signal/poll@1') {
     const doc = value as Record<string, unknown>
@@ -32,7 +32,7 @@ function parseMetadata(value: unknown): PollMetadata {
       return { title: doc.title, description: doc.description, organisation: doc.organisation, options: options as string[] }
     }
   }
-  throw new Error('Not a CRISP Signal poll document.')
+  throw new Error('Not a CRISP Poll document.')
 }
 
 /** `abi.encode(numOptions, credits, minAge, allowMockDocuments, nationalityMode, countries, nationalityCommitment)`. */

@@ -55,7 +55,7 @@ class _DiagnosticPanelState extends State<DiagnosticPanel> {
     return Panel(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const CardTitle('Diagnostic transaction'),
-        const Text('Debug build: an empty Aztec transaction through the same background and resume machinery as a vote.', style: AppText.bodyMuted),
+        const Text('Debug build: sends an empty Aztec transaction.', style: AppText.bodyMuted),
         const SizedBox(height: 12),
         if (s != null) ...[
           if (s.resuming) const Padding(padding: EdgeInsets.only(bottom: 8), child: Text('Resuming from the saved progress…')),

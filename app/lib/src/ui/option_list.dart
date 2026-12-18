@@ -4,8 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'format.dart';
 import 'theme.dart';
 
-/// The choices of the round as the web shows them: a white card with a radio and a colour swatch, the selected one on a soft green fill
-/// with a green outline.
+/// The choices of the round as the web shows them: a white card with a radio and a colour swatch, the selected one with a black outline.
 class OptionList extends StatelessWidget {
   const OptionList({super.key, required this.count, required this.selected, required this.onSelected, required this.enabled, this.labels});
 
@@ -63,9 +62,9 @@ class OptionCard extends StatelessWidget {
           constraints: const BoxConstraints(minHeight: 56),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
-            color: selected ? AppColors.greenSoft : AppColors.paper,
+            color: AppColors.paper,
             borderRadius: AppRadius.border,
-            border: Border.all(color: selected ? AppColors.green : AppColors.stroke),
+            border: Border.all(color: selected ? AppColors.ink : AppColors.stroke),
           ),
           child: Opacity(
             opacity: enabled ? 1 : 0.6,
@@ -74,8 +73,8 @@ class OptionCard extends StatelessWidget {
                 width: 18,
                 height: 18,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: selected ? AppColors.green : AppColors.strokeHover, width: 1.5)),
-                child: selected ? Container(width: 8, height: 8, decoration: const BoxDecoration(shape: BoxShape.circle, color: AppColors.green)) : null,
+                decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: selected ? AppColors.ink : AppColors.strokeHover, width: 1.5)),
+                child: selected ? Container(width: 8, height: 8, decoration: const BoxDecoration(shape: BoxShape.circle, color: AppColors.ink)) : null,
               ),
               const SizedBox(width: 12),
               Container(width: 10, height: 10, decoration: BoxDecoration(color: swatch, borderRadius: BorderRadius.circular(2))),

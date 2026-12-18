@@ -35,8 +35,8 @@ class Panel extends StatelessWidget {
   );
 }
 
-/// The top bar of every page, as on the web: the CRISP wordmark and a SIGNAL tag on the chrome colour, with a rule under it. It reaches up
-/// behind the status bar. A page that is not the home shows a back button in [leading].
+/// The top bar of every page, as on the web: "CRISP Poll" in Gramercy on the mint chrome, with a hairline under it. It reaches up behind the
+/// status bar. A page that is not the home shows a back button in [leading].
 class BrandBar extends StatelessWidget {
   const BrandBar({super.key, this.leading});
 
@@ -45,8 +45,8 @@ class BrandBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: const BoxDecoration(
-      color: AppColors.chrome,
-      border: Border(bottom: BorderSide(color: AppColors.stroke)),
+      color: AppColors.mint,
+      border: Border(bottom: BorderSide(color: AppColors.mintLine)),
     ),
     child: SafeArea(
       bottom: false,
@@ -60,28 +60,8 @@ class BrandBar extends StatelessWidget {
             child: Row(
               children: [
                 Semantics(
-                  label: 'CRISP Signal',
-                  excludeSemantics: true,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Image.asset('assets/brand/crisp-logo.png', width: 77, height: 20, filterQuality: FilterQuality.high),
-                      const SizedBox(width: 10),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          border: Border.all(color: AppColors.strokeHover),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          child: Text(
-                            'SIGNAL',
-                            style: TextStyle(fontFamily: 'JetBrainsMono', fontSize: 10, height: 1.2, letterSpacing: 1, color: AppColors.muted),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                  header: true,
+                  child: const Text('CRISP Poll', style: TextStyle(fontFamily: 'Gramercy', fontSize: 24, height: 1, letterSpacing: -0.72, color: AppColors.ink)),
                 ),
                 const Spacer(),
                 ?leading,
@@ -112,7 +92,7 @@ class TestnetNotice extends StatelessWidget {
     container: true,
     child: Container(
       width: double.infinity,
-      color: AppColors.warningSoft,
+      color: AppColors.ink,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: MediaQuery.withClampedTextScaling(
         maxScaleFactor: 1.2,
@@ -120,10 +100,10 @@ class TestnetNotice extends StatelessWidget {
           const TextSpan(
             children: [
               TextSpan(text: 'Testnet demo', style: TextStyle(fontWeight: FontWeight.w600)),
-              TextSpan(text: ' — For testing and evaluation only. Not intended for sensitive polling.'),
+              TextSpan(text: ' · For testing only. Not for sensitive polling.'),
             ],
           ),
-          style: AppText.meta.copyWith(fontSize: 12, color: AppColors.warningInk),
+          style: AppText.meta.copyWith(fontSize: 12, color: AppColors.paper),
         ),
       ),
     ),
@@ -177,59 +157,68 @@ class PageFrame extends StatelessWidget {
         );
       },
     );
-    return Column(
+    // The mint of the header settles into the pale ground, as on the web.
+    return Stack(
       children: [
-        BrandBar(leading: barLeading),
-        const TestnetNotice(),
-        Expanded(
-          child: onRefresh == null
-              ? list
-              : RefreshIndicator(color: AppColors.ink, backgroundColor: AppColors.paper, onRefresh: onRefresh!, child: list),
+        const Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          height: 560,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [AppColors.mint, AppColors.mintPale]),
+            ),
+          ),
+        ),
+        Column(
+          children: [
+            BrandBar(leading: barLeading),
+            const TestnetNotice(),
+            Expanded(
+              child: onRefresh == null
+                  ? list
+                  : RefreshIndicator(color: AppColors.ink, backgroundColor: AppColors.paper, onRefresh: onRefresh!, child: list),
+            ),
+          ],
         ),
       ],
     );
   }
 }
 
-/// The head of a page: mono caps eyebrow, the big serif title, a muted description, with an optional trailing action.
+/// The head of a page, as the web's hero: a mono caps eyebrow, the big Gramercy title and one line under it, centred.
 class PageTitle extends StatelessWidget {
-  const PageTitle(this.title, {super.key, this.trailing, this.subtitle, this.eyebrow});
+  const PageTitle(this.title, {super.key, this.subtitle, this.eyebrow});
 
   final String title;
   final String? subtitle;
   final String? eyebrow;
-  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 20),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (eyebrow case final text?)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(text.toUpperCase(), style: AppText.eyebrow),
-                ),
-              // The big serif title scales less than body text, so a long word never breaks.
-              MediaQuery.withClampedTextScaling(
-                maxScaleFactor: 1.3,
-                child: Semantics(header: true, child: Text(title, style: AppText.title)),
-              ),
-              if (subtitle case final text?)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text(text, style: AppText.bodyMuted),
-                ),
-            ],
+    padding: const EdgeInsets.fromLTRB(0, 12, 0, 24),
+    child: SizedBox(
+      width: double.infinity,
+      child: Column(
+        children: [
+          if (eyebrow case final text?)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(text.toUpperCase(), style: AppText.eyebrow),
+            ),
+          // The big title scales less than body text, so a long word never breaks.
+          MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.3,
+            child: Semantics(header: true, child: Text(title, style: AppText.title, textAlign: TextAlign.center)),
           ),
-        ),
-        ?trailing,
-      ],
+          if (subtitle case final text?)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Text(text, style: AppText.bodyMuted.copyWith(fontSize: 15), textAlign: TextAlign.center),
+            ),
+        ],
+      ),
     ),
   );
 }
@@ -345,7 +334,7 @@ class Meta extends StatelessWidget {
   Widget build(BuildContext context) => Text(text, style: AppText.meta);
 }
 
-/// The title of a card: the serif, with an optional mono caps note on the right (the web's `.card-title`).
+/// The title of a card, with an optional mono caps note on the right (the web's `.card-title`).
 class CardTitle extends StatelessWidget {
   const CardTitle(this.title, {super.key, this.note, this.trailing});
 
@@ -360,7 +349,7 @@ class CardTitle extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Expanded(
-          child: Semantics(header: true, child: Text(title, style: AppText.card)),
+          child: Semantics(header: true, child: Text(title, style: AppText.cardTitle)),
         ),
         if (note != null)
           Padding(
@@ -455,7 +444,7 @@ class StatusPill extends StatelessWidget {
     child: DecoratedBox(
       decoration: BoxDecoration(
         color: background,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: AppRadius.border,
         border: Border.all(color: border),
       ),
       child: Padding(
@@ -724,5 +713,55 @@ class _SpinnerState extends State<Spinner> with SingleTickerProviderStateMixin {
       turns: _controller,
       child: const CircularProgressIndicator(value: 0.7, strokeWidth: 2.5, backgroundColor: AppColors.stroke),
     ),
+  );
+}
+
+/// A disclosure, the web's `.fold`: a hairline, a muted label and a chevron. Closed until opened; [open] opens it from outside (a running
+/// action), and the voter can still close it.
+class Fold extends StatefulWidget {
+  const Fold({super.key, required this.label, required this.child, this.open = false});
+
+  final String label;
+  final Widget child;
+  final bool open;
+
+  @override
+  State<Fold> createState() => _FoldState();
+}
+
+class _FoldState extends State<Fold> {
+  late bool _open = widget.open;
+
+  @override
+  void didUpdateWidget(Fold old) {
+    super.didUpdateWidget(old);
+    if (widget.open && !old.open) _open = true;
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Rule(),
+      Semantics(
+        button: true,
+        expanded: _open,
+        label: widget.label,
+        excludeSemantics: true,
+        child: InkWell(
+          onTap: () => setState(() => _open = !_open),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Row(
+              children: [
+                Expanded(child: Text(widget.label, style: AppText.meta.copyWith(color: _open ? AppColors.ink : AppColors.muted))),
+                Icon(_open ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down, size: 20, color: AppColors.muted),
+              ],
+            ),
+          ),
+        ),
+      ),
+      if (_open) Padding(padding: const EdgeInsets.only(bottom: 4), child: widget.child),
+    ],
   );
 }

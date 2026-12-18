@@ -132,8 +132,8 @@ class _PollsPageState extends State<PollsPage> {
       children: [
         const PageTitle(
           'Polls',
-          eyebrow: 'CRISP Signal',
-          subtitle: 'Secret-ballot signalling with verified eligibility. Each eligible passport or national ID counts for one encrypted vote; only the final tally is ever decrypted.',
+          eyebrow: 'CRISP Poll',
+          subtitle: 'One person, one secret vote. Only the total is revealed.',
         ),
         // Debug builds only (`--dart-define=DIAG_ACTION=true`): an empty Aztec transaction through the background and resume machinery.
         // Hidden where our CrispFpc pays: it sponsors only registrations and ballots, so the engine refuses the empty transaction.
@@ -173,7 +173,7 @@ class _PollsPageState extends State<PollsPage> {
                 Semantics(header: true, child: const Text('No open poll right now', style: AppText.headline, textAlign: TextAlign.center)),
                 const SizedBox(height: 8),
                 Text(
-                  upcoming.isEmpty ? 'There is no poll to vote in at the moment. Pull down to refresh.' : 'The next poll opens ${formatLocal(upcoming.first.opensAt)}.',
+                  upcoming.isEmpty ? 'Pull down to refresh.' : 'The next poll opens ${formatLocal(upcoming.first.opensAt)}.',
                   style: AppText.bodyMuted,
                   textAlign: TextAlign.center,
                 ),
@@ -188,9 +188,7 @@ class _PollsPageState extends State<PollsPage> {
             ],
           ],
         ],
-        const SizedBox(height: 24),
-        const Meta('A poll takes your vote on Aztec. Register once with a passport; the proof does not reveal the underlying identity document.'),
-        const SizedBox(height: 8),
+        const SizedBox(height: 16),
         const Wrap(spacing: 20, children: [
           TextLink('How it works', url: SiteLinks.howItWorks),
           TextLink('FAQ', url: SiteLinks.faq),

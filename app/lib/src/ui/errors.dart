@@ -28,13 +28,13 @@ UiError describeError(Object error) {
     return UiError('Cannot continue', error.message, tone: ErrorTone.warning, detail: text);
   }
   if (error is EngineException) {
-    return UiError('The Aztec engine stopped', 'The Aztec side of the app reported an error. Nothing was lost; try again.', detail: text);
+    return UiError('The Aztec engine stopped', 'Nothing was lost. Try again.', detail: text);
   }
   if (error is SocketException || error is TimeoutException || error is http.ClientException || error is HandshakeException) {
     return UiError('Cannot reach the network', 'Check your connection and try again. Nothing was sent.', detail: text);
   }
   if (error is ServerException) {
-    return UiError('The server did not answer', 'The CRISP server returned an error. Try again in a moment.', detail: text);
+    return UiError('The server did not answer', 'Try again in a moment.', detail: text);
   }
   return UiError('Something went wrong', 'The app could not finish. Try again.', detail: text);
 }
