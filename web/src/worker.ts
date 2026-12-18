@@ -658,9 +658,11 @@ async function slotHead(args: Json): Promise<Json> {
   // `contains`: whether the input with this ciphertext is in the slot's chain at all (it is the head, or something was added after it).
   const wanted = (args.encryptedVoteHash as string | undefined)?.toLowerCase()
   const contains = wanted === undefined ? undefined : logs.some((log) => log.encryptedVoteHash.toLowerCase() === wanted)
-  if (index === undefined) return { head: null, contains }
+  // The slot's latest committed input (index + 1), usable or not: the guard `CrispAztec.cast` (0.31) carries, which reverts when it is not current.
+  const lastSeenPlusOne = logs.reduce((latest, log) => Math.max(latest, log.index + 1), 0)
+  if (index === undefined) return { head: null, contains, lastSeenPlusOne }
   const entry = logs.find((log) => log.index === index)!
-  return { head: { index, encryptedVoteHash: entry.encryptedVoteHash }, contains }
+  return { head: { index, encryptedVoteHash: entry.encryptedVoteHash }, contains, lastSeenPlusOne }
 }
 
 /** A 64-byte `r ‖ s` signature carries no recovery id, so try both parities. */
@@ -782,6 +784,7 @@ async function cast(args: Json): Promise<Json> {
     ctCommitment: args.ctCommitment,
     encryptedVoteHash: args.encryptedVoteHash,
     parentIndexPlusOne: args.parentIndexPlusOne,
+    lastSeenPlusOne: args.lastSeenPlusOne,
     prevCommitment: BigInt(args.prevCommitment),
     censusRoot: BigInt(args.censusRoot),
     expiresAt: BigInt(attestation.expiresAt),

@@ -17,7 +17,7 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
 
 - `web/` is a Vite project. `scripts/build-web.sh` builds it into `app/assets/web` (about 85 MB, not
   committed). Run the script before `flutter run`, `flutter test` or `flutter build`.
-- The engine is the Aztec stack of the web app: `@aztec-labs/*` 6.0.0, `@crisp-e3/aztec` 0.30.0,
+- The engine is the Aztec stack of the web app: `@aztec-labs/*` 6.0.0, `@crisp-e3/aztec` 0.31.0,
   `@zkpassport/sdk` 0.21.0. The worker routes every `Barretenberg.new` to native code. This covers the
   ClientIVC proofs of the PXE and the staging pass proof. The page has no WASM prover.
 - `crisp_core` exports `bbapi_call(bytes) -> bytes` (the C `bbapi` of the linked Barretenberg). The
@@ -43,7 +43,7 @@ Flutter (Dart)                         hidden WebView (page + Web Worker)
   the previous artifact. `web/src/register.ts` registers with the artifact of the deployed build
   (`web/src/zkpassport-registry/`, pinned to a zkpassport-packages commit), which
   `registerZKPassportRegistry` accepts only when its class is the registry's current class on the node.
-  The CrispAztec of the board is the class `@crisp-e3/aztec` 0.30.0 inlines (the capsule is the SDK's `registrationCapsule`), so `register.ts`
+  The CrispAztec of the board is the class `@crisp-e3/aztec` 0.31.0 inlines (the capsule is the SDK's `registrationCapsule`), so `register.ts`
   still connects with the vendored artifact (CRISP main `12f0f22`) and checks the class.
 - iOS invalidates the sockets of a suspended app, and the engine page is served by the app's loopback server (`127.0.0.1:8765`). After a
   long stay in the background the server can be dead, and the first chunk of the engine the page had not loaded yet failed to import

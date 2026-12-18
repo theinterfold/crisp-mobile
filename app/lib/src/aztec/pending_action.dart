@@ -94,7 +94,7 @@ const lostRaceGiveUp =
 /// when the head has moved since the ballot was made ([headMoved]).
 bool isLostRace(String? reason, {required bool headMoved}) {
   final text = (reason ?? '').toLowerCase();
-  if (text.contains('parent is not the slot head')) return true;
+  if (text.contains('parent is not the slot head') || text.contains('last seen input is not the slot head')) return true;
   return headMoved && (text.contains('dropped') || text.contains('reverted'));
 }
 
@@ -113,6 +113,7 @@ class PendingAction {
     this.ciphertext,
     this.ctCommitment,
     this.parentIndexPlusOne,
+    this.lastSeenPlusOne,
     this.stagingCounter,
     List<int>? spentPasses,
     this.attestation,
@@ -136,6 +137,7 @@ class PendingAction {
         ciphertext: json['ciphertext'] as String?,
         ctCommitment: json['ct_commitment'] as String?,
         parentIndexPlusOne: json['parent_index_plus_one'] as int?,
+        lastSeenPlusOne: json['last_seen_plus_one'] as int?,
         stagingCounter: json['staging_counter'] as int?,
         spentPasses: [for (final counter in (json['spent_passes'] as List<dynamic>? ?? const [])) counter as int],
         attestation: (json['attestation'] as Map<String, dynamic>?),
@@ -172,6 +174,10 @@ class PendingAction {
   String? ciphertext;
   String? ctCommitment;
   int? parentIndexPlusOne;
+
+  /// Cast: the slot's latest committed input (index + 1) when the ballot was made, the guard `CrispAztec.cast` carries. Null in a record
+  /// written before the guard existed: such a ballot is made again.
+  int? lastSeenPlusOne;
 
   /// Cast: the staging pass counter this ballot is using. Set before the staging request, so a restart knows which tag may have reached the
   /// server. The server refuses any second use of a tag: a restart tries it once more only when no attestation was saved, and takes the next
@@ -273,6 +279,7 @@ class PendingAction {
         'ciphertext': ciphertext,
         'ct_commitment': ctCommitment,
         'parent_index_plus_one': parentIndexPlusOne,
+        'last_seen_plus_one': lastSeenPlusOne,
         'staging_counter': stagingCounter,
         'spent_passes': spentPasses,
         'attestation': attestation,
