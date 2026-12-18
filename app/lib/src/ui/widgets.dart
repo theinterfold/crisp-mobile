@@ -120,14 +120,17 @@ class TextLink extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Semantics(
     link: true,
-    child: InkWell(
-      onTap: () => openLink(context, url),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 44),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          widthFactor: 1,
-          child: Text(label, style: AppText.bodyMuted.copyWith(decoration: TextDecoration.underline, color: AppColors.ink)),
+    child: Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: () => openLink(context, url),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            widthFactor: 1,
+            child: Text(label, style: AppText.bodyMuted.copyWith(decoration: TextDecoration.underline, color: AppColors.ink)),
+          ),
         ),
       ),
     ),
@@ -609,6 +612,7 @@ class _SegmentButton extends StatelessWidget {
     enabled: enabled,
     label: label,
     excludeSemantics: true,
+    onTap: enabled ? onTap : null,
     child: GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: enabled ? onTap : null,
@@ -748,15 +752,19 @@ class _FoldState extends State<Fold> {
         expanded: _open,
         label: widget.label,
         excludeSemantics: true,
-        child: InkWell(
-          onTap: () => setState(() => _open = !_open),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 48),
-            child: Row(
-              children: [
-                Expanded(child: Text(widget.label, style: AppText.meta.copyWith(color: _open ? AppColors.ink : AppColors.muted))),
-                Icon(_open ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down, size: 20, color: AppColors.muted),
-              ],
+        onTap: () => setState(() => _open = !_open),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: () => setState(() => _open = !_open),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Row(
+                children: [
+                  Expanded(child: Text(widget.label, style: AppText.meta.copyWith(color: _open ? AppColors.ink : AppColors.muted))),
+                  Icon(_open ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down, size: 20, color: AppColors.muted),
+                ],
+              ),
             ),
           ),
         ),
